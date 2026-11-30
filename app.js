@@ -1,13 +1,14 @@
-// Slatefall: the screen and the loop (design v1.3, sections 6, 7 and 9).
-// Draws the state, keeps the beat, shows the panels, and hands buttons, fingers and keys to the rules.
+// Slatefall: the screen and the loop (design v1.5, sections 6, 7, 9 and 10).
+// Draws the state, keeps the beat, shows the panels, and hands buttons, fingers, keys and the mouse to the rules.
 import {
   WIDTH, HEIGHT, cells, fits, newGame, move, rotate, softDrop, hardDrop, tick, landing, interval, pause, resume,
 } from "./core.js";
 import {
   ART, SIGN_HEIGHT, ICONS, textWidth, drawText, drawTitle, titleSize, titleScale, thousands, slotOf, drawTile, pixelRect, drawKey, drawIcon,
+  barLayout, levelAt, partAt,
 } from "./pixel.js";
 import { startInput } from "./input.js";
-import { KEY, load, keep } from "./store.js";
+import { KEY, VOLUME, CONTROLS, load, keep, loadVolume, saveVolume, loadControls, saveControls } from "./store.js";
 import * as audio from "./sound.js";
 import { TEXTS as T } from "./texts.js";
 
@@ -23,8 +24,10 @@ const unlock = quiet(audio.unlock);
 const sound = quiet(audio.play);
 const hush = quiet(audio.hush);
 const rest = quiet(audio.rest);
-const setSounds = quiet(audio.setSounds);
-const setMusic = quiet(audio.setMusic);
+const setVolume = quiet(audio.setVolume);
+const hearVolume = quiet(audio.hearVolume);
+const soundState = quiet(audio.state);
+const stopSamples = quiet(audio.stopSamples);
 const startMusic = quiet(audio.startMusic);
 const stopMusic = quiet(audio.stopMusic);
 const alive = quiet(audio.alive);
@@ -72,15 +75,40 @@ let broken = false;   // a fault in the game's own code has stopped the game (th
 let falling = 0;      // counts the pieces as they come, so that a stroke knows the piece it began on
 let best = kept.best;      // the best score
 let dark = kept.dark;      // the player's choice: true for dark, false for light, null to follow the system
-let music = kept.music;    // the Music switch
-let sounds = kept.sounds;  // the Sounds switch
+let music = kept.music;    // the Music switch: on or off
+let sounds = kept.sounds;  // the Sounds switch: on or off
+let levels = loadVolume(storage);  // the level of each volume while it is on, 1 to 10 (design section 9)
+let mouse = loadControls(storage).mouse;  // the switch Mouse controls: on or off (design section 9)
 let seen = kept.seen;      // "How to play" has been closed once
 let newBest = false;
 
-// Saves everything. A game that is over is not a game in progress. Another page of the game may
-// have saved since this one loaded (a tab left open beside the game on the home screen), so no
-// page ever lowers the best score, and a page that has not played leaves the saved game alone
-// (keep, in store.js). After a fault nothing is written: what was kept stays as it was.
+// The sound engine plays a volume at its level while its switch is on, and not at all while it is off.
+const tellVolume = (kind) => setVolume(kind, (kind === "music" ? music : sounds) ? levels[kind] : 0);
+
+// The level a volume bar shows and tells, a whole number from 0 to 10: its volume's level while it is
+// on, 0 while it is Off. A level that is not a whole number from 1 to 10 is never shown or told: it
+// counts as 10, as the sound engine counts it.
+function shownLevel(kind) {
+  if (!(kind === "music" ? music : sounds)) return 0;
+  const level = levels[kind];
+  return Number.isInteger(level) && level >= 1 && level <= 10 ? level : 10;
+}
+
+// The switch Mouse controls shows on a PC only: where the screen's main pointer is not coarse, the
+// same test How to play uses to choose its lines (design section 9). Where it is not shown, the game
+// plays as with the switch Off, whatever is kept, and leaves what is kept as it is.
+const coarse = window.matchMedia("(pointer: coarse)");
+const onPC = () => !coarse.matches;
+// The controls of the switch are in use: on a PC, with the switch On. input.js asks at every key and
+// every press, so that a change counts at once.
+const mouseControls = () => mouse && onPC();
+
+// Saves everything: the three entries of design section 9. A game that is over is not a game in
+// progress. Another page of the game may have saved since this one loaded (a tab left open beside
+// the game on the home screen), so no page ever lowers the best score, and a page that has not played
+// leaves the saved game alone (keep, in store.js). The levels and the switch Mouse controls go into
+// entries of their own, which no page of version 0.1 writes; a page that does not show the switch
+// leaves its entry alone. After a fault nothing is written: what was kept stays as it was.
 function persist() {
   if (broken) return;
   const written = keep(storage, { best, dark, music, sounds, seen, game: game.status !== "over" ? game : null }, mine);
@@ -88,11 +116,14 @@ function persist() {
     best = written.best;
     seen = written.seen;
   }
+  const leveled = saveVolume(storage, levels);
+  const switched = !onPC() || saveControls(storage, { mouse });
   // What could not be kept stays unsaved: it is tried again at the next save and when the page
   // closes. The menu says in one plain line whether anything can be kept (finding A07).
-  unsaved = !written;
-  if (lost !== !written) {
-    lost = !written;
+  const failed = !written || !leveled || !switched;
+  unsaved = failed;
+  if (lost !== failed) {
+    lost = failed;
     if (sheetName === "start" || sheetName === "paused") refreshSheet(sheetName);
   }
 }
@@ -141,6 +172,8 @@ let overTimer = 0;
 const HASTE = 600;      // ms
 const OVER_REST = 900;  // ms after a game ends before New game answers; its panel shows after 400
 const SURE_REST = 500;  // ms after "Sure? Press again" shows before the second press counts
+const FOCUS_REST = 300; // ms after the page gets the keyboard back before the Paused panel takes a press, after the pause on blur
+const POINTER_REST = 1000;  // ms the mouse pointer rests during play before it hides
 
 function patience(rest) {
   let from = -Infinity;
@@ -168,6 +201,63 @@ function patience(rest) {
 // After a game ends, New game rests: a press that was meant for the game, such as one more drop,
 // never starts the next game before the score has been seen.
 const overWait = patience(OVER_REST);
+
+// While New game rests, every press of the mouse anywhere on the page and every press of a game key
+// counts as a press of its run, as a press on New game does: clicks or keys meant for the game keep it
+// resting until they stop for HASTE ms. input.js tells of each of them.
+function anyPress() {
+  if (game.status === "over") overWait.press();
+}
+
+// A game is being played, with no panel open and no fault. Only then do held keys repeat, and, with
+// the switch Mouse controls On, does the mouse turn the piece (input.js); only then, with the switch
+// On, does the mouse pointer hide when it rests (below).
+const playing = () => !sheetName && !broken && game.status === "playing";
+
+// ---------- The mouse pointer rests during play ----------
+
+// With the switch Mouse controls On, while a game is played, the mouse pointer over the page hides once
+// it has not moved for POINTER_REST ms. It shows again at any movement, at once when a panel opens,
+// whenever the game is not being played, and at once when the switch is turned Off. With the switch
+// Off it stays visible, as in version 0.1.3. A mark on the root hides it (style.css).
+let pointerTimer = 0;
+let pointerAt = "";  // where the pointer last was: a move event that comes without a movement is none
+
+function showPointer() {
+  clearTimeout(pointerTimer);
+  root.removeAttribute("data-hide-pointer");
+}
+
+// The pointer shows, and hides again once it has rested for POINTER_REST ms while the game is played
+// with the switch On.
+function restPointer() {
+  showPointer();
+  pointerTimer = setTimeout(() => {
+    if (playing() && mouseControls()) root.setAttribute("data-hide-pointer", "");
+  }, POINTER_REST);
+}
+
+window.addEventListener("pointermove", (event) => {
+  if (event.pointerType === "touch") return;
+  const at = `${event.clientX},${event.clientY}`;
+  if (at === pointerAt) return;
+  pointerAt = at;
+  restPointer();
+}, true);
+
+// ---------- The press that brings the keyboard back ----------
+
+// When the game has paused itself because its window lost the keyboard, a press on the Paused panel
+// that comes while the page has no focus, or within FOCUS_REST ms of the page getting it, presses
+// nothing: a click just outside itch.io's frame, or on another window, takes the keyboard away, and the
+// next click, meant to turn, would otherwise land on a control of the panel.
+let selfPaused = false;     // the Paused panel that is open was opened by the pause on blur
+let away = false;           // the window has lost the keyboard (blur) and not got it back yet (focus)
+let focusedAt = -Infinity;  // when the page last got the keyboard back
+// The window's own blur and focus count beside document.hasFocus(): a press on a volume bar's blocks
+// acts at pointerdown, before the focus that the press itself gives the window, and while a frame
+// inside the page has the keyboard, document.hasFocus() still answers true.
+const clickedBack = () => selfPaused && sheetName === "paused" && (away || !document.hasFocus() || performance.now() - focusedAt < FOCUS_REST);
 
 // Where the falling piece is drawn right now, in squares: on its way during a glide, else where it is.
 function shownPiece(now) {
@@ -250,6 +340,7 @@ function tellStatus() {
 // The end of a game: the tune stops and stays off; the falling phrase is already on its way.
 function endGame() {
   stopMusic();
+  showPointer();
   overWait.start();
   // Another page of the game may have made a better score since this one loaded.
   best = Math.max(best, load(storage).best);
@@ -278,22 +369,28 @@ function startGame() {
   dirty = true;
   hideSheet();
   tellStatus();
+  // What a volume bar plays to be heard ends: the game has sounds of its own again.
+  stopSamples();
   setLevel(game.level);
   startMusic(true);
+  restPointer();
   persist();
 }
 
 // A resume made by the player plays its blip, and the tune goes on from the bar it stopped in.
 // A page that has not played goes on with the game that is kept now: another page of the game may
 // have kept a newer one since this page loaded, and the browser may not have said so yet.
+// Resume and Play end what a volume bar plays to be heard, before the game's own sounds come back.
 function resumeGame() {
   if (broken) return;
   if (!mine) takeGame();
   hideSheet();
+  stopSamples();
   if (apply(resume)) {
     sound("resume");
     setLevel(game.level);
     startMusic();
+    restPointer();
   }
   beat = 0;
 }
@@ -364,6 +461,11 @@ function readLook() {
   const css = getComputedStyle(root);
   const colour = (name) => css.getPropertyValue(name).trim();
   const size = (name) => parseFloat(css.getPropertyValue(name)) || 0;
+  // A size of the volume bars in whole pixels of the buttons, at least `least` of them.
+  const pixels = (name, least) => {
+    const n = Math.round(size(name) / size("--px"));
+    return Number.isFinite(n) && n >= least ? n : least;
+  };
   look = {
     page: colour("--page"),
     screen: colour("--screen"),
@@ -391,6 +493,8 @@ function readLook() {
     px: size("--px"),
     dot: size("--dot"),
     lift: size("--lift"),
+    barBlock: pixels("--bar-block", 3),  // a block of a volume bar, in pixels of the buttons
+    barGap: pixels("--bar-gap", 1),      // and the gap between two of its blocks
   };
   // The browser's own bars take the page colour of the side in use.
   for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.content = look.page;
@@ -686,10 +790,18 @@ function pixelLine(text, { small = false, kind = "", tag = "p" } = {}) {
   const node = el(tag, `pixel-line${small ? " small" : ""}${kind ? ` ${kind}` : ""}`);
   node.append(el("span", "sr-only", text));
   return withCanvas(node, (ctx, w, h) => {
-    // Lettering too wide for its line is written smaller.
-    const dot = !small && textWidth(text, geo.u) <= w ? geo.u : geo.dot;
+    // Lettering too wide for its line is written smaller: a large line in the small lettering, and a
+    // small line still too wide, in a narrow window at a high scale, a dot smaller until it fits.
+    const dot = fittingDot(!small && textWidth(text, geo.u) <= w ? geo.u : geo.dot, [text], w);
     drawText(ctx, text, Math.round((w - textWidth(text, dot)) / 2), Math.round((h - SIGN_HEIGHT * dot) / 2), dot, look.text);
   });
+}
+
+// The largest dot, from `dot` down to one device pixel, at which every one of the lines fits `w`.
+function fittingDot(dot, lines, w) {
+  let fits = dot;
+  while (fits > 1 && lines.some((text) => textWidth(text, fits) > w)) fits--;
+  return fits;
 }
 
 // A button of a panel. `value`, when given, is shown on the right, as for a switch.
@@ -702,9 +814,26 @@ function menuKey(label, onPress, { primary = false, value } = {}) {
     const picture = { label: shown.label, value: shown.value, dot: geo.dot };
     drawKey(ctx, w, h, geo.u, geo.px(look.lift), shown.primary ? look.primary : look, picture, pressed.has(button));
   });
-  button.addEventListener("click", () => onPress());
-  button.addEventListener("pointerdown", () => setPressed(button, true));
-  for (const type of ["pointerup", "pointercancel", "pointerleave"]) button.addEventListener(type, () => setPressed(button, false));
+  // The press that brings the keyboard back after the pause on blur presses nothing (above). Whether a
+  // press of a pointer is that press is known when it goes down, before the focus it brings: the click
+  // that ends it follows it however long it is held, as on a volume bar. A click with no pointer's press
+  // just before it (Enter, the space bar, a screen reader) is asked when it comes.
+  let began = null;      // whether the last press of a pointer on this button began as the click back
+  let ended = -Infinity; // when that press ended
+  button.addEventListener("click", () => {
+    const ofPress = began !== null && performance.now() - ended < CLICK_AFTER;
+    if (!(ofPress ? began : clickedBack())) onPress();
+  });
+  button.addEventListener("pointerdown", () => {
+    began = clickedBack();
+    setPressed(button, true);
+  });
+  for (const type of ["pointerup", "pointercancel", "pointerleave"]) {
+    button.addEventListener(type, () => {
+      setPressed(button, false);
+      if (began !== null) ended = performance.now();
+    });
+  }
   // New words are told to screen readers too; `primary` puts on or takes off the colours of the button to press.
   const set = (changes) => {
     Object.assign(shown, changes);
@@ -715,12 +844,14 @@ function menuKey(label, onPress, { primary = false, value } = {}) {
   return { button, set };
 }
 
-// A switch: a button that shows On or Off and says so to screen readers.
+// A switch: a button that shows On or Off and says so to screen readers. Once turned, the menu shows
+// it as it is now, so a later word from another page that turns it back builds the menu again.
 function switchKey(label, isOn, toggle) {
   const key = menuKey(label, () => {
     toggle();
     key.button.setAttribute("aria-checked", String(isOn()));
     key.set({ value: isOn() ? T.on : T.off });
+    if (sheetName) shownMenu = menuShows(sheetName);
   }, { value: isOn() ? T.on : T.off });
   key.button.setAttribute("role", "switch");
   key.button.setAttribute("aria-checked", String(isOn()));
@@ -729,32 +860,264 @@ function switchKey(label, isOn, toggle) {
 
 const sentence = (text, className = "words") => el("p", className, text);
 
-// The switches that both menus hold.
-function switches() {
-  return [
-    switchKey(T.music, () => music, () => {
-      music = !music;
-      setMusic(music);
-      persist();
-    }).button,
-    switchKey(T.sounds, () => sounds, () => {
-      sounds = !sounds;
-      setSounds(sounds);
-      persist();
-    }).button,
-    switchKey(T.dark, isDark, () => setDark(!isDark())).button,
-  ];
+// ---------- The volume bars ----------
+
+// Both menus hold two volume bars, Music and Sounds, where the switches of version 0.1 stood (design
+// sections 6, 7 and 10). A bar is a row drawn on its canvas like a switch: its word on the left, and
+// on the right ten blocks, as many of them filled as its level (pixel.js lays them out and draws them).
+// - The mouse: a press on the blocks sets the level under it at once, and dragging moves it, also off
+//   the row: the bar holds the pointer until its button comes up.
+// - A finger or a pen: a tap on the blocks sets the level where the finger went down, as it lifts; a
+//   finger that moves sideways sets it from then on, wherever it goes, until it lifts; one that moves up
+//   or down scrolls the panel and changes nothing (the row keeps touch-action: pan-y). A finger that
+//   moves less than SLOP px either way taps.
+// - The word: a press on it, a click as on a switch, turns the bar Off, and the next brings back the
+//   level it had. So do Enter and the space bar on a bar that has the focus, and a click with no press of
+//   a pointer, as a screen reader gives one.
+// - The keys: Left and Right step one block, held also with the browser's own repeat; Home sets Off,
+//   End 10. Up, Down and Tab stay with the panel's ring.
+// Each change is kept (persist) and heard as task 24 made it (hearVolume). A press that brings a bar to
+// 0 keeps the level the bar had before that press, for its word to bring back; a key's step is a press
+// of its own.
+const SLOP = 10;          // px a finger may move on a bar and still tap, as on the playing field (design section 7)
+const CLICK_AFTER = 400;  // ms after the end of a press on a bar during which a click is that press's own, as on the pause button
+// The keys of a bar that are a go-ahead for sound (design section 10). input.js hears a key only after
+// the bar has, so the bar gives the go-ahead itself before its change is heard.
+const WAKES = ["ArrowLeft", "ArrowRight", " ", "Enter"];
+let held = null;   // the press on a bar's blocks that goes on: { row, id, finger, x, y, way, back, owed, lifted }
+let later = null;  // the panel to build again once that press ends, when something it shows changed meanwhile
+const barRows = new Map();  // each volume bar of the open panel -> the function that shows it as it is now
+
+// A bar is set to `level`, a whole number from 0 to 10: from 1 up its volume is on at that level; at 0
+// it is Off, and `back` is the level its word brings back. Answers whether anything changed.
+function setBar(kind, level, back) {
+  const kept = level > 0 ? level : back;
+  if (level === shownLevel(kind) && kept === levels[kind]) return false;
+  if (kind === "music") music = level > 0;
+  else sounds = level > 0;
+  levels = { ...levels, [kind]: kept };
+  tellVolume(kind);
+  persist();
+  return true;
 }
 
-// The two helps, as both menus offer them. A game that already runs from the home screen needs no help with it.
-function helps(from) {
-  const keys = [menuKey(T.howToPlay, () => showSheet("how", from)).button];
-  const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
-  if (!standalone) keys.push(menuKey(T.homeScreen, () => showSheet("home", from)).button);
+// A bar's word: Off, or back on at the level it had (its last above 0, or 10 if it never had one), as
+// the switch did.
+function pressWord(kind) {
+  if (kind === "music") music = !music;
+  else sounds = !sounds;
+  tellVolume(kind);
+  persist();
+}
+
+// The press on a bar's blocks ends: the panel is built again now if something it shows changed meanwhile.
+function letGo() {
+  held = null;
+  if (later === null) return;
+  const name = later;
+  later = null;
+  refreshSheet(name, true);
+}
+
+// The layout of a volume bar on a canvas w device pixels wide: its blocks as style.css sizes them, in
+// whole pixels of the buttons, clear of the longer of the two words (pixel.js).
+const barOn = (w) => barLayout(w, geo.u, Math.max(textWidth(T.music, geo.dot), textWidth(T.sounds, geo.dot)), look.barBlock, look.barGap);
+
+// Where a point of the screen lies on a bar's canvas, in its device pixels, as fitCanvas lays the
+// canvas inside the row; and the bar's layout on that canvas.
+function pointOn(row, clientX) {
+  const box = row.getBoundingClientRect();
+  const canvas = row.querySelector(":scope > canvas");
+  return { x: clientX * geo.ratio - Math.ceil(box.left * geo.ratio - 0.001), bar: barOn(canvas.width) };
+}
+
+// A volume bar, "music" or "sounds". For screen readers it is a slider named Music or Sounds, from 0 to
+// 10, with its level told as "Off" or "7 of 10".
+function volumeBar(kind) {
+  const label = kind === "music" ? T.music : T.sounds;
+  const row = el("div", "key wide bar");
+  row.setAttribute("role", "slider");
+  row.setAttribute("tabindex", "0");
+  row.setAttribute("aria-label", label);
+  row.setAttribute("aria-valuemin", "0");
+  row.setAttribute("aria-valuemax", "10");
+  let down = false;       // a press on the word is held: the face lies down, as a switch's does
+  let began = null;       // where the last press of a pointer on the row began: "word", "bar", or "back" for the click back
+  let ended = -Infinity;  // when that press ended
+  // What the bar shows, to the eye and to a screen reader, as it is now.
+  const show = () => {
+    const level = shownLevel(kind);
+    row.setAttribute("aria-valuenow", String(level));
+    row.setAttribute("aria-valuetext", level === 0 ? T.off : T.volumeLevel(level));
+    paint(row);
+  };
+  barRows.set(row, show);
+  withCanvas(row, (ctx, w, h) => {
+    drawKey(ctx, w, h, geo.u, geo.px(look.lift), look, { label, dot: geo.dot, level: shownLevel(kind), bar: barOn(w) }, down);
+  });
+  show();
+  // A change made here: shown at once, and the panel's record of what it shows kept up to date, so that
+  // a later word from another page that brings back what the panel was built with still builds it
+  // again. Then it is heard, unless a finger moves the bar before its go-ahead for sound, which it gives
+  // as it lifts: then the bar is heard at the lift.
+  const changed = (press = null) => {
+    show();
+    if (sheetName) shownMenu = menuShows(sheetName);
+    if (press && press.finger && !press.lifted && soundState() !== "running") press.owed = true;
+    else hearVolume(kind);
+  };
+  const word = () => {
+    pressWord(kind);
+    changed();
+  };
+  const slide = (press, clientX) => {
+    const { x, bar } = pointOn(row, clientX);
+    if (setBar(kind, levelAt(bar, x), press.back)) changed(press);
+  };
+  const ownPress = (event) => (held && held.row === row && event.pointerId === held.id ? held : null);
+
+  row.addEventListener("pointerdown", (event) => {
+    // A press whose release never came, as when the mouse is let go outside the game's frame (some
+    // browsers do not tell the frame), is over once the same pointer goes down again. Should that build
+    // the panel again, this row has gone with it, and the next press is the new panel's.
+    if (held && held.id === event.pointerId) letGo();
+    if (broken || !geo || event.button !== 0 || held || !row.isConnected) return;
+    const { x, bar } = pointOn(row, event.clientX);
+    // The press that brings the keyboard back after the pause on blur presses nothing (clickedBack).
+    began = clickedBack() ? "back" : partAt(bar, x);
+    if (began === "word") {
+      down = true;
+      paint(row);
+    }
+    if (began !== "bar") return;
+    held = { row, id: event.pointerId, finger: event.pointerType !== "mouse", x: event.clientX, y: event.clientY, way: null, back: levels[kind], owed: false, lifted: false };
+    if (held.finger) return;
+    // A pointer made by a script cannot be captured; the bar then follows the mouse over the row only.
+    try {
+      row.setPointerCapture(event.pointerId);
+    } catch {
+      // Nothing more: the press goes on all the same.
+    }
+    slide(held, event.clientX);
+  });
+  row.addEventListener("pointermove", (event) => {
+    const press = ownPress(event);
+    if (!press) return;
+    if (press.finger && press.way === null) {
+      const dx = event.clientX - press.x;
+      const dy = event.clientY - press.y;
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < SLOP) return;
+      press.way = Math.abs(dx) > Math.abs(dy) ? "sideways" : "upright";
+    }
+    if (press.way !== "upright") slide(press, event.clientX);
+  });
+  // A press ends: lifted (pointerup), or taken away (pointercancel, as when the panel scrolls, or the
+  // capture lost). A finger that has not moved taps as it lifts.
+  const end = (event, lifted) => {
+    if (began !== null) ended = performance.now();
+    if (down) {
+      down = false;
+      paint(row);
+    }
+    const press = ownPress(event);
+    if (!press) return;
+    press.lifted = true;
+    if (lifted && press.finger && press.way === null) slide(press, press.x);
+    else if (lifted && press.owed) hearVolume(kind);
+    letGo();
+  };
+  row.addEventListener("pointerup", (event) => end(event, true));
+  row.addEventListener("pointercancel", (event) => end(event, false));
+  row.addEventListener("lostpointercapture", (event) => end(event, false));
+  row.addEventListener("pointerleave", () => {
+    if (!down) return;
+    down = false;
+    paint(row);
+  });
+  // A click that ends a press of a pointer on the row is that press's: on the word it is a press on the
+  // word, on the blocks or as the click back it is nothing more. A click with no press of a pointer, as
+  // a screen reader gives one, is a press on the word.
+  row.addEventListener("click", () => {
+    if (broken) return;
+    const ofPress = began !== null && (held?.row === row || performance.now() - ended < CLICK_AFTER);
+    if (ofPress ? began !== "word" : clickedBack()) return;
+    word();
+  });
+  row.addEventListener("keydown", (event) => {
+    if (broken || event.ctrlKey || event.altKey || event.metaKey) return;
+    const { key } = event;
+    const level = shownLevel(kind);
+    let to = null;
+    if (key === "ArrowLeft") to = Math.max(0, level - 1);
+    else if (key === "ArrowRight") to = Math.min(10, level + 1);
+    else if (key === "Home") to = 0;
+    else if (key === "End") to = 10;
+    else if (key !== "Enter" && key !== " ") return;
+    // The bar takes these keys from the browser: the space bar, Home and End never scroll the panel.
+    event.preventDefault();
+    if (clickedBack()) return;
+    if (WAKES.includes(key)) unlock();
+    if (to !== null) {
+      if (setBar(kind, to, levels[kind])) changed();
+    } else if (!event.repeat) {
+      // Held down, Enter and the space bar turn the bar once.
+      word();
+    }
+  });
+  return row;
+}
+
+// The volume bars and the switches that both menus hold: the bars Music and Sounds, the switch Dark,
+// and on a PC, right after it, the switch Mouse controls (design section 6): it counts at once, and
+// turned Off the pointer shows again at once.
+function controls() {
+  const keys = [volumeBar("music"), volumeBar("sounds"), switchKey(T.dark, isDark, () => setDark(!isDark())).button];
+  if (onPC()) {
+    keys.push(switchKey(T.mouseControls, () => mouse, () => {
+      mouse = !mouse;
+      showPointer();
+      persist();
+    }).button);
+  }
   return keys;
 }
 
-const versionLine = () => pixelLine(`${T.versionLabel} ${T.version}`, { small: true, kind: "foot" });
+// The page runs inside another site's frame, as on itch.io. A page that cannot even read which window is
+// on top counts as framed: it then leaves out what only a page of its own can offer.
+function inFrame() {
+  try {
+    return window.top !== window;
+  } catch {
+    return true;
+  }
+}
+
+// The two helps, as both menus offer them. A game that already runs from the home screen needs no help
+// with it, and inside another site's frame the help would put that site's page on the home screen, not
+// the game, and the game's offline worker does not install there (design section 9).
+function helps(from) {
+  const keys = [menuKey(T.howToPlay, () => showSheet("how", from)).button];
+  const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  if (!standalone && !inFrame()) keys.push(menuKey(T.homeScreen, () => showSheet("home", from)).button);
+  return keys;
+}
+
+// The foot of both menus: the version over the copyright line, two lines of small lettering in one
+// element with no room between them (design section 6). A screen reader is told both.
+function footLines() {
+  const lines = [`${T.versionLabel} ${T.version}`, T.copyright];
+  const node = el("p", "pixel-line small foot");
+  for (const line of lines) node.append(el("span", "sr-only", line));
+  return withCanvas(node, (ctx, w, h) => {
+    // Both lines at one size: a dot smaller where the copyright line would not fit (a window 360 px
+    // wide at 125%: 393 device pixels for 390).
+    const dot = fittingDot(geo.dot, lines, w);
+    const half = h / 2;
+    lines.forEach((text, i) => {
+      drawText(ctx, text, Math.round((w - textWidth(text, dot)) / 2), Math.round(i * half + (half - SIGN_HEIGHT * dot) / 2), dot, look.text);
+    });
+  });
+}
 
 // The title: the game's name, large, on the panel a visit starts with (design section 6).
 // Its last line falls into place when the panel opens: sign after sign, each landing with the
@@ -883,10 +1246,10 @@ const SHEETS = {
       titleArt(),
       ...bestLine(),
       menuKey(T.play, play, { primary: true }).button,
-      ...switches(),
+      ...controls(),
       ...helps("start"),
       ...unkeptLine(),
-      versionLine(),
+      footLines(),
     );
     return T.name;
   },
@@ -915,10 +1278,10 @@ const SHEETS = {
       ...bestLine(),
       menuKey(T.resume, resumeGame, { primary: true }).button,
       fresh.button,
-      ...switches(),
+      ...controls(),
       ...helps("paused"),
       ...unkeptLine(),
-      versionLine(),
+      footLines(),
     );
     return T.paused;
   },
@@ -949,10 +1312,12 @@ const SHEETS = {
     return T.gameOver;
   },
 
-  // Four short lines, each with a small picture; for fingers on a touch screen, for keys otherwise.
+  // Four short lines, each with a small picture, and one under them: for fingers on a touch screen;
+  // on a PC for the controls that are on, the keys of version 0.1 or, with the switch Mouse controls
+  // On, the mouse and the letters (design section 9). The pictures stay as they are.
   how(column) {
-    const touch = window.matchMedia("(pointer: coarse)").matches;
-    const lines = touch ? T.how.touch : T.how.keys;
+    const touch = coarse.matches;
+    const [lines, also] = touch ? [T.how.touch, T.how.touchAlso] : mouseControls() ? [T.how.mouse, T.how.mouseAlso] : [T.how.keys, T.how.keysAlso];
     const pictures = [["left", "right"], ["turn"], ["down", "drop"], null];
     // At the first start of a visit the game's name stands above it, a little smaller.
     if (!sheetFrom) column.append(titleArt(true));
@@ -981,17 +1346,19 @@ const SHEETS = {
       row.append(picture, sentence(text));
       column.append(row);
     });
-    column.append(sentence(touch ? T.how.touchAlso : T.how.keysAlso, "words spaced"));
+    column.append(sentence(also, "words spaced"));
     const close = sheetFrom ? menuKey(T.back, () => showSheet(sheetFrom), { primary: true }) : menuKey(T.play, play, { primary: true });
     close.button.classList.add("spaced");
     column.append(close.button);
     return T.howToPlay;
   },
 
-  // Two short how-tos; the one that fits the phone comes first.
+  // Three short how-tos (design section 9). On a PC its own comes first, then the phones' in their order
+  // of version 0.1; on a phone the one that fits the phone first, the other phone's, then the PC's.
   home(column) {
     const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-    const order = apple ? [T.home.iphone, T.home.android] : [T.home.android, T.home.iphone];
+    const phones = apple ? [T.home.iphone, T.home.android] : [T.home.android, T.home.iphone];
+    const order = onPC() ? [T.home.pc, ...phones] : [...phones, T.home.pc];
     column.append(pixelLine(T.homeScreen, { kind: "title", tag: "h2" }), sentence(T.home.intro));
     for (const how of order) {
       const block = el("p", "words spaced");
@@ -1010,6 +1377,13 @@ function showSheet(name, from = null) {
   sheetName = name;
   sheetFrom = from;
   titleHost = null;
+  // A press on a bar of the panel that goes away goes with it.
+  held = null;
+  later = null;
+  barRows.clear();
+  // A Paused panel built again stays the one the pause on blur opened; another panel is not.
+  if (name !== "paused") selfPaused = false;
+  showPointer();
   const column = el("div", "sheet-column");
   sheet.setAttribute("aria-label", SHEETS[name](column));
   sheetBody.replaceChildren(column);
@@ -1026,29 +1400,47 @@ function hideSheet() {
   if (sheetName === "how") markSeen();
   sheetName = null;
   sheetFrom = null;
+  selfPaused = false;
+  held = null;
+  later = null;
+  barRows.clear();
   sheet.hidden = true;
   sheetBody.replaceChildren();
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
 }
 
-// What a menu shows, in short: its name, the best score, the switches, the line on keeping, and
-// whether New game asks first.
-const menuShows = (name) => JSON.stringify([name, best, music, sounds, isDark(), lost, game.score > 0 || game.well.some((row) => row.some((v) => v !== 0))]);
+// What a menu shows, in short: its name, the best score, the levels its two volume bars show, the
+// switches and whether Mouse controls is among them, the line on keeping, and whether New game asks
+// first. How to play shows the controls that are on: those of a finger, or on a PC those of the switch;
+// it holds no bar. The help for the home screen shows its how-tos in the order of a PC or of a phone.
+const menuShows = (name) => JSON.stringify(name === "how"
+  ? [name, onPC(), mouseControls()]
+  : name === "home"
+  ? [name, onPC()]
+  : [name, best, shownLevel("music"), shownLevel("sounds"), isDark(), onPC(), mouseControls(), lost, game.score > 0 || game.well.some((row) => row.some((v) => v !== 0))]);
 let shownMenu = "";  // what the open panel showed when it was built
 
-// Builds the open menu again, as `name`, with what is known now, but only when that has changed: a
-// press on a button that a rebuild would have changed nothing on is never lost. The focus stays on
-// the button it was on, and a title that is already on the screen stays where it stands.
-function refreshSheet(name) {
-  if (name === sheetName && menuShows(name) === shownMenu) return;
+// Builds the open menu or How to play again, as `name`, with what is known now, but only when that has
+// changed, or when `force` says so: a press on a button that a rebuild would have changed nothing on is
+// never lost. The focus stays on the button or the bar it was on, a title that is already on the screen
+// stays where it stands, and How to play still goes back to where it was opened from. While a bar's
+// blocks are held, the panel is built again only once the press ends, so that the press goes on; the
+// bars show their levels as they are meanwhile.
+function refreshSheet(name, force = false) {
+  if (!force && name === sheetName && menuShows(name) === shownMenu) return;
+  if (held) {
+    later = name;
+    for (const show of barRows.values()) show();
+    return;
+  }
   const focused = sheet.contains(document.activeElement) ? document.activeElement.getAttribute("aria-label") : null;
   steady = name === sheetName;
   try {
-    showSheet(name);
+    showSheet(name, steady ? sheetFrom : null);
   } finally {
     steady = false;
   }
-  if (focused) [...sheet.querySelectorAll("button")].find((button) => button.getAttribute("aria-label") === focused)?.focus({ preventScroll: true });
+  if (focused) [...sheet.querySelectorAll(".key")].find((key) => key.getAttribute("aria-label") === focused)?.focus({ preventScroll: true });
 }
 
 // ---------- Another open page of the game ----------
@@ -1068,23 +1460,36 @@ function takeGame() {
 }
 
 // Another page of the game has kept something: the browser says so with a storage event (finding
-// A06). The side, the two sound switches, the best score and "How to play" seen are taken over as
-// they are kept now, so that this page never writes its older switches over newer ones. A page that
-// has not played takes over the game in progress too, and its menu shows that game, paused: its Play
-// goes on with it instead of putting an older game in its place. So does a page whose game is over
-// once another page keeps one in progress: its New game then asks first, as over any game to lose.
+// A06). The side, the two volumes (On or Off, and their levels, which the bars show), the switch Mouse
+// controls, the best score and "How to play" seen are taken over as they are kept now, so that this
+// page never writes its older choices over newer ones. A switch turned on by a page of version 0.1, which knows no
+// levels, comes back at the level that is kept, never at full; a level that is missing or broken
+// there stays as this page has it, and so does the switch Mouse controls. A level taken over plays
+// nothing: only a volume bar moved here is heard. Mouse controls turned Off there shows the pointer
+// here again at once, and How to play, open here, shows the lines of the switch as it now stands. A
+// page that has not played takes over the game in progress too, and its menu shows that game, paused:
+// its Play goes on with it instead of putting an older game in its place. So does a page whose game is
+// over once another page keeps one in progress: its New game then asks first, as over any game to lose.
 function takeOver() {
   if (broken) return;
   const there = load(storage);
+  const heard = loadVolume(storage, levels);
+  const switched = loadControls(storage, { mouse });
+  if (switched.mouse !== mouse) {
+    mouse = switched.mouse;
+    restPointer();
+  }
   best = Math.max(best, there.best);
   seen = seen || there.seen;
-  if (there.music !== music) {
+  if (there.music !== music || heard.music !== levels.music) {
     music = there.music;
-    setMusic(music);
+    levels = { ...levels, music: heard.music };
+    tellVolume("music");
   }
-  if (there.sounds !== sounds) {
+  if (there.sounds !== sounds || heard.sounds !== levels.sounds) {
     sounds = there.sounds;
-    setSounds(sounds);
+    levels = { ...levels, sounds: heard.sounds };
+    tellVolume("sounds");
   }
   if (there.dark !== dark) {
     dark = there.dark;
@@ -1105,6 +1510,8 @@ function takeOver() {
   } else if (sheetName === "paused") {
     refreshSheet("paused");
   }
+  // How to play shows the controls that are on: it is built again when the switch has changed.
+  if (sheetName === "how") refreshSheet("how");
 }
 
 // The line round the button that has the focus shows only while the keys are in use: a key marks
@@ -1114,9 +1521,16 @@ window.addEventListener("keydown", () => {
 }, true);
 window.addEventListener("pointerdown", () => root.removeAttribute("data-keys"), true);
 
-// In a panel, Tab and the up and down arrows go round its buttons.
+// In a panel, Tab and the up and down arrows go round its buttons and its volume bars, in their order
+// on the panel. A held Enter is one press, as a held space bar is: the browser would press the focused
+// button again at each of its repeats, and a repeat could answer "Sure? Press again" by itself or turn
+// a switch over and over (light and dark flashing at the keyboard's pace).
 sheet.addEventListener("keydown", (event) => {
-  const keys = [...sheet.querySelectorAll("button")];
+  if (event.key === "Enter" && event.repeat) {
+    event.preventDefault();
+    return;
+  }
+  const keys = [...sheet.querySelectorAll(".key")];
   if (keys.length === 0) return;
   const at = keys.indexOf(document.activeElement);
   let to = -1;
@@ -1146,6 +1560,7 @@ function fault(error) {
   }
   stopMusic();
   rest();  // every effect falls silent too, and out of sight the sound engine rests
+  showPointer();
   const line = el("p", "fault", T.fault);
   line.setAttribute("role", "alert");
   document.body.append(line);
@@ -1238,19 +1653,37 @@ try {
     strokes: { element: panel, top: () => wellArea.getBoundingClientRect().top - 1, open: () => !sheetName, piece: () => falling },
     squareSize: () => (geo ? geo.cell / geo.ratio : 32),
     unlock,
+    playing,
+    anyPress,
+    mouseControls,
   });
 
-  // The game pauses by itself when the page goes out of sight, and the sound rests.
+  // The game pauses by itself when the page goes out of sight, and the sound rests. A volume bar held
+  // then is let go: its pointer may come up where the page no longer hears it.
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) return;
+    if (held) letGo();
     pauseGame(false);
     rest();
   });
 
   // It pauses by itself too when its window loses the keyboard while it stays on the screen: on a
-  // PC, a click on another window, after which the keys no longer reach the game (finding A03).
+  // PC, a click on another window, after which the keys no longer reach the game (finding A03). The
+  // press that brings the keyboard back then presses nothing on the Paused panel (clickedBack).
+  // A volume bar heard in a menu falls silent too, and one held is let go.
   window.addEventListener("blur", (event) => {
-    if (event.target === window) pauseGame(false);
+    if (event.target !== window) return;
+    away = true;
+    if (held) letGo();
+    stopSamples();
+    if (!playing()) return;
+    pauseGame(false);
+    selfPaused = sheetName === "paused";
+  });
+  window.addEventListener("focus", (event) => {
+    if (event.target !== window) return;
+    away = false;
+    focusedAt = performance.now();
   });
 
   // Whatever closes the page, the game as it stands is kept. A page that has changed nothing writes
@@ -1259,9 +1692,16 @@ try {
     if (unsaved) persist();
   });
 
-  // Another page of the game has kept something (finding A06).
+  // A page brought back by the browser's back or forward button was kept frozen meanwhile, and no
+  // notice of what another page kept reached it there: it takes that over as it comes back, so that its
+  // next save does not put its old levels or its old switch back (the second review of task 27).
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) takeOver();
+  });
+
+  // Another page of the game has kept something (finding A06), in any of the three entries.
   window.addEventListener("storage", (event) => {
-    if (event.storageArea === storage && event.key === KEY && event.newValue !== null) takeOver();
+    if (event.storageArea === storage && (event.key === KEY || event.key === VOLUME || event.key === CONTROLS) && event.newValue !== null) takeOver();
   });
 
   // Draw again when the screen changes size, sharpness or side.
@@ -1277,10 +1717,19 @@ try {
       watchRatio();
     }), { once: true });
   })();
+  // A PC whose touch screen comes and goes, as a 2-in-1 whose keyboard is taken off or put back, can
+  // change (pointer: coarse) while the game is open. An open menu is then built again, with the switch
+  // Mouse controls or without it and with the focus kept, How to play with the lines for the screen as
+  // it is now, the help for the home screen with its how-tos in the screen's order, and the pointer
+  // shows. Nothing is written: what is kept stays as it is.
+  coarse.addEventListener("change", guarded(() => {
+    restPointer();
+    if (sheetName === "start" || sheetName === "paused" || sheetName === "how" || sheetName === "home") refreshSheet(sheetName);
+  }));
 
-  // What was kept comes back: the side, the switches, and the game, which waits paused.
-  setMusic(music);
-  setSounds(sounds);
+  // What was kept comes back: the side, the switches at their levels, and the game, which waits paused.
+  tellVolume("music");
+  tellVolume("sounds");
   showSide();
   tellStatus();
   // A visit starts with the game that was in progress, or with "How to play" until it has been

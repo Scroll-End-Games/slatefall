@@ -1,9 +1,14 @@
-// Saving and loading on the phone (design v1.3, section 9). Nothing is imported.
-// One entry holds everything: the best score, the light or dark choice, the two sound switches,
-// whether "How to play" has been closed once, and the game in progress.
-// Both functions stay harmless when the storage is missing, full or holds something broken.
+// Saving and loading on the phone (design v1.5, section 9). Nothing is imported.
+// Three entries. "slatefall:v1" keeps its form of version 0.1: the best score, the light or dark
+// choice, the two sound switches (false is Off), whether "How to play" has been closed once, and the
+// game in progress. "slatefall:volume", since version 0.2, holds the levels of the two volumes, and
+// "slatefall:controls" the switch Mouse controls, so that a page of version 0.1 still open, which
+// writes back only the fields it knows, never wipes them, and reads nothing it does not know.
+// Every function stays harmless when the storage is missing, full or holds something broken.
 
 export const KEY = "slatefall:v1";
+export const VOLUME = "slatefall:volume";
+export const CONTROLS = "slatefall:controls";
 
 // What load gives when nothing usable is there.
 const fresh = () => ({ best: 0, dark: null, music: true, sounds: true, seen: false, game: null });
@@ -81,4 +86,69 @@ export function keep(storage, data, own = true) {
     game: own ? data.game : there.game,
   };
   return save(storage, merged) ? merged : null;
+}
+
+// ---------- The levels of the two volumes ----------
+// { v: 1, music, sounds }: for each volume the level it has while it is on, a whole number from 1
+// to 10. Whether it is on stays in "slatefall:v1", as in version 0.1. An entry that is not an object
+// with v: 1, and a level in it that is not a whole number from 1 to 10, count as missing.
+
+// Reads the two levels. A level that is missing or not usable is taken from `fallback`: 10, full,
+// unless said otherwise. Answers { music, sounds }; it never throws.
+export function loadVolume(storage, fallback = { music: 10, sounds: 10 }) {
+  const levels = { music: fallback.music, sounds: fallback.sounds };
+  try {
+    const text = storage.getItem(VOLUME);
+    if (typeof text !== "string") return levels;
+    const saved = JSON.parse(text);
+    if (saved === null || typeof saved !== "object" || Array.isArray(saved) || saved.v !== 1) return levels;
+    if (whole(saved.music, 1, 10)) levels.music = saved.music;
+    if (whole(saved.sounds, 1, 10)) levels.sounds = saved.sounds;
+    return levels;
+  } catch {
+    return { music: fallback.music, sounds: fallback.sounds };
+  }
+}
+
+// Writes the two levels into their own entry; a level that is not a whole number from 1 to 10 is
+// written as 10. Answers whether it worked; it never throws.
+export function saveVolume(storage, levels) {
+  const level = (value) => (whole(value, 1, 10) ? value : 10);
+  try {
+    storage.setItem(VOLUME, JSON.stringify({ v: 1, music: level(levels?.music), sounds: level(levels?.sounds) }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ---------- The switch Mouse controls ----------
+// { v: 1, mouse }: mouse is true while the switch Mouse controls is On, false while it is Off. An
+// entry that is not an object with v: 1 and mouse true or false counts as missing.
+
+// Reads the switch. When the entry is missing or not usable, the switch is taken from `fallback`:
+// Off, unless said otherwise. Answers { mouse }; it never throws.
+export function loadControls(storage, fallback = { mouse: false }) {
+  const missing = () => ({ mouse: fallback?.mouse === true });
+  try {
+    const text = storage.getItem(CONTROLS);
+    if (typeof text !== "string") return missing();
+    const saved = JSON.parse(text);
+    if (saved === null || typeof saved !== "object" || Array.isArray(saved) || saved.v !== 1) return missing();
+    if (typeof saved.mouse !== "boolean") return missing();
+    return { mouse: saved.mouse };
+  } catch {
+    return missing();
+  }
+}
+
+// Writes the switch into its own entry; anything but true is written as Off. Answers whether it
+// worked; it never throws.
+export function saveControls(storage, controls) {
+  try {
+    storage.setItem(CONTROLS, JSON.stringify({ v: 1, mouse: controls?.mouse === true }));
+    return true;
+  } catch {
+    return false;
+  }
 }

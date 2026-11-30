@@ -1,4 +1,4 @@
-// Pixel art for Slatefall (design v1.3, sections 6 and 8): our own pixel lettering,
+// Pixel art for Slatefall (design v1.5, sections 6 and 8): our own pixel lettering,
 // the pictures on the buttons, the tiles of the Slate look, and the functions that draw
 // them on a canvas. Everything here is given in whole device pixels. Nothing is imported.
 
@@ -50,20 +50,27 @@ export const FONT = Object.freeze({
   "'": ["..#..", "..#..", ".#...", ".....", ".....", ".....", "....."],
   "/": ["....#", "....#", "...#.", "..#..", ".#...", "#....", "#...."],
   "+": [".....", "..#..", "..#..", "#####", "..#..", "..#..", "....."],
+  // The copyright sign, 7 x 7 dots: a ring with a C inside it and a dot of room between them, so that
+  // it reads as ©, never as @ or 0.
+  "©": ["..###..", ".#...#.", "#.###.#", "#.#...#", "#.###.#", ".#...#.", "..###.."],
 });
 
 export const SIGN_HEIGHT = 7;
-// How far each sign moves the pen, in dots: a space 4, the thin space between thousands 3, all others 6.
-const ADVANCE = Object.freeze({ " ": 4, " ": 3 });
+// How far each sign moves the pen, in dots: a space 4, the thin space between thousands 3, the © 8,
+// all others 6. A sign is as wide as its picture: 5 dots, and the © 7; one dot of room stands after each.
+const SPACES = Object.freeze({ " ": 4, " ": 3 });
+const ADVANCE = Object.freeze({ ...SPACES, "©": 8 });
 const advanceOf = (ch) => ADVANCE[ch] ?? 6;
+const widthOf = (ch) => FONT[ch]?.[0].length ?? 5;
 
-// The width of a line of lettering, for a dot of the given size.
+// The width of a line of lettering, for a dot of the given size: the room after its last sign is not
+// part of it (a space at its end is).
 export function textWidth(text, dot) {
   let dots = 0;
   let gap = 0;
   for (const ch of String(text).toUpperCase()) {
     dots += advanceOf(ch);
-    gap = ch in ADVANCE ? 0 : 1;
+    gap = ch in SPACES ? 0 : advanceOf(ch) - widthOf(ch);
   }
   return Math.max(0, dots - gap) * dot;
 }
@@ -77,7 +84,7 @@ export function drawText(ctx, text, x, y, dot, colour) {
     if (sign) {
       for (let j = 0; j < SIGN_HEIGHT; j++) {
         const row = sign[j];
-        for (let i = 0; i < 5; i++) if (row[i] === "#") ctx.fillRect(pen + i * dot, y + j * dot, dot, dot);
+        for (let i = 0; i < row.length; i++) if (row[i] === "#") ctx.fillRect(pen + i * dot, y + j * dot, dot, dot);
       }
     }
     pen += advanceOf(ch) * dot;
@@ -250,10 +257,50 @@ export function pixelRect(ctx, x, y, w, h, u, colour) {
   ctx.fillRect(x, y + 2 * u, w, h - 4 * u);
 }
 
+// ---------- The volume bars ----------
+
+// A volume bar has ten blocks: level n fills the first n from the left, Off none (design section 6).
+export const BAR_BLOCKS = 10;
+
+// Where the parts of a volume bar lie on a key w device pixels wide, u being one pixel of the key's
+// pictures. The word stands on the left, as on a switch, `word` device pixels wide; the ten blocks stand
+// on the right, each `block` pixels square and `gap` pixels from the next, the last ending where a
+// switch's value ends, 5 pixels in from the key's side. On a key too narrow for blocks that size beside
+// the word, with one gap and the place of Off between them, the blocks are drawn smaller, down to 3.
+// Off lies one step left of the first block (from `wordEnd` to `left`, less half a gap); the word's
+// part of the key is all that lies left of Off. In device pixels: cell (a block), gap, step (a block
+// and a gap), left (where the first block begins), right (where the last ends) and wordEnd.
+export function barLayout(w, u, word, block, gap) {
+  const side = 5 * u;
+  const spacing = (Number.isFinite(gap) && gap >= 1 ? Math.floor(gap) : 1) * u;
+  let size = Number.isFinite(block) && block >= 3 ? Math.floor(block) : 3;
+  const wide = (n) => 2 * side + word + spacing + (n * u + spacing) + BAR_BLOCKS * n * u + (BAR_BLOCKS - 1) * spacing;
+  while (size > 3 && wide(size) > w) size--;
+  const cell = size * u;
+  const step = cell + spacing;
+  const right = w - side;
+  const left = right - BAR_BLOCKS * cell - (BAR_BLOCKS - 1) * spacing;
+  return { cell, gap: spacing, step, left, right, wordEnd: left - step - spacing / 2 };
+}
+
+// The level under the point x of a volume bar laid out by barLayout: n over its n-th block, each block's
+// part reaching to the middle of the gaps beside it; 0, Off, anywhere left of the first block's part;
+// 10 anywhere right of the last block. Always a whole number from 0 to 10.
+export function levelAt(bar, x) {
+  const from = bar.left - bar.gap / 2;
+  if (!(x >= from)) return 0;
+  return Math.min(BAR_BLOCKS, Math.floor((x - from) / bar.step) + 1);
+}
+
+// The part of a volume bar that a press at x falls on: "word" left of the place of Off, else "bar".
+export const partAt = (bar, x) => (x < bar.wordEnd ? "word" : "bar");
+
 // A button on a canvas of w x h: its face stands `lift` above its lower edge, with its picture on it.
 // Pressed, the face lies down on the edge. colours holds { key, edge, icon }.
 // picture is the name of an icon, or { label, value, dot } for lettering: the label in the middle,
-// or, when there is a value, the label on the left and the value on the right.
+// or, when there is a value, the label on the left and the value on the right; or a volume bar,
+// { label, dot, level, bar }: the label on the left and, laid out by barLayout, the ten blocks, the
+// first `level` of them filled and the others an outline one pixel wide, all in the icon colour.
 export function drawKey(ctx, w, h, u, lift, colours, picture, pressed) {
   ctx.clearRect(0, 0, w, h);
   const top = pressed ? lift : 0;
@@ -266,6 +313,24 @@ export function drawKey(ctx, w, h, u, lift, colours, picture, pressed) {
   }
   const { label, value, dot } = picture;
   const y = Math.round(middle - (SIGN_HEIGHT * dot) / 2);
+  if (picture.bar) {
+    const { cell, step, left } = picture.bar;
+    drawText(ctx, label, 5 * u, y, dot, colours.icon);
+    const blockTop = Math.round(middle - cell / 2);
+    ctx.fillStyle = colours.icon;
+    for (let i = 0; i < BAR_BLOCKS; i++) {
+      const x = left + i * step;
+      if (i < picture.level) {
+        ctx.fillRect(x, blockTop, cell, cell);
+      } else {
+        ctx.fillRect(x, blockTop, cell, u);
+        ctx.fillRect(x, blockTop + cell - u, cell, u);
+        ctx.fillRect(x, blockTop + u, u, cell - 2 * u);
+        ctx.fillRect(x + cell - u, blockTop + u, u, cell - 2 * u);
+      }
+    }
+    return;
+  }
   if (value === undefined) {
     drawText(ctx, label, Math.round((w - textWidth(label, dot)) / 2), y, dot, colours.icon);
   } else {

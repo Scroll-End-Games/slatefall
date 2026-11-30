@@ -1,14 +1,17 @@
-// The sounds of Slatefall (design v1.3, section 10): every sound is made here, with the
+// The sounds of Slatefall (design v1.5, section 10): every sound is made here, with the
 // browser's own Web Audio, from notes written in this file. No sound files, nothing imported.
 // The voices are those of an old handheld, made clean: two pulse voices, a triangle and noise.
 // Every effect is our own; none is taken from another game.
+// Since version 0.2 the music and the sounds each have a volume, from level 0 (Off) to 10 (full,
+// the loudness of version 0.1), and a volume bar is heard at its new level while it moves.
 
 const RAMP = 0.005;        // s: every note starts and ends with a ramp this long, so nothing clicks
 const TAIL = 0.004;        // s of silence that closes an effect
 const PULSE_CUTOFF = 7000; // Hz: a low-pass on the pulse voices takes away the harshness
 const HARMONICS = 48;      // how many harmonics a pulse wave is built from
-// The two gains every sound goes through. With these, the loudest moment measured (four rows with
-// a turn and a move inside it, over any bar of the tune) peaks at 0.40, under the 0.5 that is the limit.
+// The two gains every sound goes through, at full. With these, the loudest moment measured (four
+// rows with a turn and a move inside it, over any bar of the tune) peaks at 0.40, under the 0.5 that
+// is the limit. The volumes only ever lower them.
 const EFFECTS_GAIN = 1.3;
 const MUSIC_GAIN = 1.3;
 
@@ -325,7 +328,6 @@ export function renderTune(ac, at = 0, { rounds = 1, drums = true, first = 0, co
 let context = null;
 let rig = null;
 let analyser = null;
-let soundsOn = true;
 let waking = false;          // a resume has been asked for and has not answered yet
 let wakes = 0;               // counts the resumes asked for: only the answer to the last one ends the waiting
 let wakeTimer = 0;
@@ -347,6 +349,9 @@ export function unlock() {
     }
     context = new Context({ latencyHint: "interactive" });
     rig = rigOf(context);
+    // The volumes act on the game's own context only: its two gains go to their levels.
+    setGain("music", false);
+    setGain("sounds", false);
     // For the checks: an analyser listens to everything that goes to the speakers.
     analyser = context.createAnalyser();
     analyser.fftSize = 8192;
@@ -372,6 +377,7 @@ export function unlock() {
       if (asked !== wakes || !waking) return;
       waking = false;
       hush();
+      endSample();
     }, WAKE_WAIT);
   }
   runTune();
@@ -379,6 +385,81 @@ export function unlock() {
 
 // The context can play, or is about to: a sound scheduled now is heard as soon as it runs.
 const awake = () => context && (context.state === "running" || waking);
+
+// ---------- The two volumes ----------
+// Music and Sounds (design v1.5, section 10). Each plays at a level from 1 to 10 while it is on and is
+// silent while it is off; Off keeps the level, for On to bring back. A volume acts on its gain and on
+// nothing else (Music on the music gain, Sounds on the effects gain) of the game's own context only,
+// never on the gains of a context made for rendering, so renderEffect and renderTune measure at full.
+
+const VOLUME_STEP = 4;      // dB from one level to the next
+const VOLUME_RAMP = 0.03;   // s: a change of level while sound plays ramps the gain this long, so nothing clicks
+const FULL = { music: MUSIC_GAIN, sounds: EFFECTS_GAIN };
+const volumes = { music: { on: true, level: 10 }, sounds: { on: true, level: 10 } };
+
+// A level of 1 to 10 as it is; anything that is not a whole number from 1 to 10 counts as 10.
+const wholeLevel = (level) => (Number.isInteger(level) && level >= 1 && level <= 10 ? level : 10);
+
+// The factor a level puts on its gain: 1 at level 10, as loud as version 0.1; 4 dB softer at each
+// step down, so 0.1 (-20 dB) at level 5 and -36 dB at level 1, very soft; 0 at level 0, Off.
+// A level that is not a whole number from 0 to 10 counts as 10: no level is louder than full.
+export function volumeGain(level) {
+  if (level === 0) return 0;
+  return 10 ** ((-VOLUME_STEP * (10 - wholeLevel(level))) / 20);
+}
+
+// Puts a volume's gain at its level: over VOLUME_RAMP when sound may be playing through it, at once
+// when the volume was off and nothing does.
+function setGain(kind, ramp) {
+  if (!rig) return;
+  const { gain } = kind === "music" ? rig.music : rig.effects;
+  const to = FULL[kind] * volumeGain(volumes[kind].level);
+  const now = context.currentTime;
+  gain.cancelScheduledValues(now);
+  if (ramp) {
+    gain.setValueAtTime(gain.value, now);
+    gain.linearRampToValueAtTime(to, now + VOLUME_RAMP);
+  } else {
+    gain.value = to;
+    gain.setValueAtTime(to, now);
+  }
+}
+
+// Sets a volume, "music" or "sounds": a level from 1 to 10 turns it on at that level; 0 turns it off,
+// exactly as the switch's Off did in version 0.1 (what plays fades out within the ramp and its notes
+// still to come stop), and keeps the level it had. Anything else counts as 10.
+export function setVolume(kind, level) {
+  if (kind !== "music" && kind !== "sounds") return;
+  const volume = volumes[kind];
+  const was = volume.on;
+  volume.on = level !== 0;
+  if (volume.on) volume.level = wholeLevel(level);
+  setGain(kind, was);
+  if (kind === "sounds") {
+    if (!volume.on) hush();
+  } else if (volume.on) {
+    runTune();
+  } else {
+    haltTune();
+    endSample();
+  }
+}
+
+// The level a volume plays at now: 0 while it is off. For the checks.
+export function volume(kind) {
+  if (kind !== "music" && kind !== "sounds") return 0;
+  return volumes[kind].on ? volumes[kind].level : 0;
+}
+
+// The Sounds switch: off silences the effects at once and keeps them silent; on brings back their level.
+export function setSounds(on) {
+  setVolume("sounds", on ? volumes.sounds.level : 0);
+}
+
+// The Music switch: the same for the tune.
+export function setMusic(on) {
+  setVolume("music", on ? volumes.music.level : 0);
+}
 
 // Fades out what plays under a name within the ramp, and stops its notes still to come.
 function cut(name) {
@@ -399,53 +480,151 @@ function cut(name) {
   setTimeout(() => playing.gain.disconnect(), 100);
 }
 
-// Plays effects one after another, each starting when the one before ends.
-// An effect is a name, or [name, option] as in ["rows", 2]. A new effect cuts the one of the same name.
-export function play(...effects) {
-  if (!soundsOn || !awake()) return;
-  // What has ended is cleared away.
-  for (const [name, playing] of sounding) {
+// What has ended is cleared away.
+function sweep() {
+  for (const [key, playing] of sounding) {
     if (playing.end < context.currentTime - 0.05) {
-      sounding.delete(name);
+      sounding.delete(key);
       playing.gain.disconnect();
     }
   }
+}
+
+// Schedules one effect from the moment `at`, under `key` (its name, unless said otherwise): it cuts
+// what plays under that key. Each effect has a gain of its own, so that stopping one never touches
+// the next. Answers its length in s, 0 when there is no such effect.
+function start(name, option, at, key = name) {
+  const notes = notesOf(name, option);
+  if (notes.length === 0) return 0;
+  cut(key);
+  const gain = context.createGain();
+  gain.connect(rig.effects);
+  const sources = notes.map((note) => playNote(rig, gain, note, at));
+  const length = effectLength(name, option);
+  sounding.set(key, { gain, sources, end: at + length });
+  return length;
+}
+
+// Plays effects one after another, each starting when the one before ends.
+// An effect is a name, or [name, option] as in ["rows", 2]. A new effect cuts the one of the same name.
+export function play(...effects) {
+  if (!volumes.sounds.on || !awake()) return;
+  sweep();
   let at = context.currentTime + 0.002;
   for (const effect of effects) {
     const [name, option] = Array.isArray(effect) ? effect : [effect];
-    const notes = notesOf(name, option);
-    if (notes.length === 0) continue;
-    cut(name);
-    // Each effect has a gain of its own, so that stopping one never touches the next.
-    const gain = context.createGain();
-    gain.connect(rig.effects);
-    const sources = notes.map((note) => playNote(rig, gain, note, at));
-    const length = effectLength(name, option);
-    sounding.set(name, { gain, sources, end: at + length });
-    at += length;
+    at += start(name, option, at);
   }
 }
 
-// Silences every effect within the ramp: for a pause and for the game leaving the screen.
+// Silences every effect within the ramp, the Sounds bar's turn sound among them, and drops the one
+// that waits: for a pause and for the game leaving the screen.
 export function hush() {
   if (!context) return;
-  for (const name of [...sounding.keys()]) cut(name);
+  clearTimeout(hearTimer);
+  hearTimer = 0;
+  for (const key of [...sounding.keys()]) cut(key);
 }
 
-// The page went out of sight: everything falls silent, and the context rests until the next tap or key.
+// The page went out of sight: everything falls silent, what a volume bar plays to be heard too, and
+// the context rests until the next tap or key.
 export function rest() {
   if (!context) return;
   hush();
+  endSample();
   clearTimeout(restTimer);
   restTimer = setTimeout(() => {
     if (document.hidden) context.suspend().catch(() => {});
   }, 60);
 }
 
-// The Sounds switch: off silences the effects at once and keeps them silent.
-export function setSounds(on) {
-  soundsOn = Boolean(on);
-  if (!soundsOn) hush();
+// ---------- A volume bar is heard while it moves ----------
+// The one sound allowed while the game is paused, besides the pause blip (brief rule 10; design v1.5,
+// section 10). The bars call hearVolume at each change of their level; a level taken over from
+// another page of the game never does. Nothing is heard while that volume is off or the sound cannot
+// play yet, and what is asked for then is dropped, never played late: a bar asks again at its next change.
+
+const HEAR_EVERY = 150;  // ms: while the Sounds bar moves, its turn sound plays at most once in this time
+const SAMPLE_HOLD = 0.7; // s the sample of the tune plays on at its level after the Music bar's last change
+const SAMPLE_FADE = 0.3; // s it then takes to fade out: it is silent 1 s after the last change
+let heardAt = -Infinity; // when the Sounds bar's turn sound last started, in ms on the page's clock
+let hearTimer = 0;       // the turn sound that waits for its turn, at the level the bar has by then
+let sample = null;       // while the Music bar's sample plays: as the tune (below), with `ending`
+
+// The Sounds bar: the turn sound, at the new level. A change that comes less than HEAR_EVERY after the
+// last turn sound waits for its turn, once, so that the level the bar comes to rest at is heard too:
+// the one that waits plays at the level the bar has when its turn comes.
+function hearSounds() {
+  if (!volumes.sounds.on || !awake()) {
+    clearTimeout(hearTimer);
+    hearTimer = 0;
+    return;
+  }
+  if (hearTimer) return;
+  const wait = heardAt + HEAR_EVERY - performance.now();
+  if (wait > 0) hearTimer = setTimeout(turnNow, wait);
+  else turnNow();
+}
+
+function turnNow() {
+  hearTimer = 0;
+  if (!volumes.sounds.on || !awake()) return;
+  heardAt = performance.now();
+  sweep();
+  // It starts when the gain's ramp has ended: it is heard at the new level from its first note.
+  start("turn", undefined, context.currentTime + VOLUME_RAMP, "sample");
+}
+
+// The Music bar: a sample of the tune from the bar the tune will resume from, through a gain of its
+// own under the music gain, never through the tune's own start and stop, so that the place where
+// Resume carries on never moves. It starts at the first change, plays on while the level moves, and
+// fades out after the last. One at a time; none while the tune itself plays.
+function hearMusic() {
+  if (!volumes.music.on || !awake() || wanted) return;
+  if (!sample) {
+    const gain = context.createGain();
+    gain.connect(rig.music);
+    sample = { ...from(fromBar, gain), ending: 0 };
+    sample.timer = setInterval(pumpSample, TIMER);
+    pumpSample();
+  }
+  // Each change puts the fade off: back to full within the ramp if it had begun, then the hold.
+  const now = context.currentTime;
+  const own = sample.gain.gain;
+  own.cancelScheduledValues(now);
+  own.setValueAtTime(own.value, now);
+  own.linearRampToValueAtTime(1, now + VOLUME_RAMP);
+  own.setValueAtTime(1, now + SAMPLE_HOLD);
+  own.linearRampToValueAtTime(0, now + SAMPLE_HOLD + SAMPLE_FADE);
+  clearTimeout(sample.ending);
+  sample.ending = setTimeout(endSample, (SAMPLE_HOLD + SAMPLE_FADE) * 1000 + 20);
+}
+
+// For the volume bars, at each change of their level: "music" or "sounds" is heard at its level now.
+export function hearVolume(kind) {
+  if (!context) return;
+  if (kind === "sounds") hearSounds();
+  else if (kind === "music") hearMusic();
+}
+
+// The Music bar's sample stops within the ramp.
+function endSample() {
+  if (!sample) return;
+  const ended = sample;
+  sample = null;
+  clearTimeout(ended.ending);
+  silence(ended);
+}
+
+// What the volume bars play to be heard falls silent within the ramp: for Resume, Play, New game and
+// the window losing the keyboard (a volume set to Off, and rest() for the page going out of sight and
+// for a fault, stop it too).
+export function stopSamples() {
+  if (!context) return;
+  endSample();
+  clearTimeout(hearTimer);
+  hearTimer = 0;
+  cut("sample");
 }
 
 // ---------- Playing the tune ----------
@@ -453,7 +632,7 @@ export function setSounds(on) {
 const TIMER = 25;        // ms between two looks at what is due
 const LOOKAHEAD = 0.1;   // s of notes scheduled ahead on the audio clock, so the beat never stumbles
 
-// The tune plays a little faster as the levels go up (brief v1.3; design v1.3, section 10): 2 % at
+// The tune plays a little faster as the levels go up (brief v1.5; design v1.5, section 10): 2 % at
 // each level above the first, up to level 12, where the pieces reach their fastest fall. A pace of 1
 // is that of level 1, 140 beats a minute; from level 12 on it is 1.22, about 171.
 const PACE_PERCENT = 2;
@@ -466,7 +645,6 @@ export function paceOf(level) {
 // A note at a pace: its start and its length shrink alike; its pitch stays.
 const paced = (note, p) => (p === 1 ? note : { ...note, t: note.t / p, d: note.d / p });
 
-let musicOn = true;      // the Music switch
 let wanted = false;      // the game is being played: the tune should sound
 let drawnAt = 0;         // when the game last drew a frame
 const FRAME_WAIT = 400;  // ms without a frame after which the tune falls silent: the game is not being shown
@@ -475,45 +653,89 @@ let pace = 1;            // the pace of the game's level (paceOf)
 let tune = null;         // while it plays: { gain, sources, origin, index, timer }; origin is the
                          // moment on the audio clock where this round began, at the current pace
 
-// Schedules every note that starts within the look-ahead.
-function pump() {
-  if (!tune) return;
-  // No frame for a while: the page is not being drawn, though nobody may have said so (a host can
-  // hide a page without telling it). The tune stops, and goes on at its bar with the next frame.
-  if (performance.now() - drawnAt > FRAME_WAIT) {
-    haltTune();
-    return;
-  }
-  const notes = tuneNotes();
-  const now = context.currentTime;
-  for (;;) {
-    const note = notes[tune.index];
-    const at = tune.origin + note.t / pace;
-    if (at > now + LOOKAHEAD) break;
-    // A note whose moment has passed is left out, not played late.
-    if (at >= now - 0.02) tune.sources.push({ source: playNote(rig, tune.gain, paced(note, pace), tune.origin), end: at + note.d / pace });
-    tune.index++;
-    if (tune.index >= notes.length) {
-      tune.index = 0;
-      tune.origin += TUNE_LENGTH / pace;
-    }
-  }
-  if (tune.sources.length > 64) tune.sources = tune.sources.filter((playing) => playing.end > now);
-}
-
-// Starts the tune at the beginning of the bar it stopped in, when it is wanted, switched on and can sound.
-function runTune() {
-  if (tune || !wanted || !musicOn || !awake()) return;
-  const gain = context.createGain();
-  gain.connect(rig.music);
-  const start = fromBar * BAR;
-  tune = {
+// What plays the tune, from the beginning of bar `bar`, through `gain`: its first note 30 ms from now.
+// The tune is one; the Music bar's sample is another, of its own.
+function from(bar, gain) {
+  const start = bar * BAR;
+  return {
     gain,
     sources: [],
     origin: context.currentTime + 0.03 - start / pace,
     index: Math.max(0, tuneNotes().findIndex((note) => note.t >= start - 1e-6)),
-    timer: setInterval(pump, TIMER),
+    timer: 0,
   };
+}
+
+// Schedules every note of a player of the tune that starts within the look-ahead.
+function schedule(player) {
+  const notes = tuneNotes();
+  const now = context.currentTime;
+  for (;;) {
+    const note = notes[player.index];
+    const at = player.origin + note.t / pace;
+    if (at > now + LOOKAHEAD) break;
+    // A note whose moment has passed is left out, not played late.
+    if (at >= now - 0.02) player.sources.push({ source: playNote(rig, player.gain, paced(note, pace), player.origin), end: at + note.d / pace });
+    player.index++;
+    if (player.index >= notes.length) {
+      player.index = 0;
+      player.origin += TUNE_LENGTH / pace;
+    }
+  }
+  if (player.sources.length > 64) player.sources = player.sources.filter((playing) => playing.end > now);
+}
+
+// Fades a player of the tune out within the ramp, from where its gain is, and stops its notes still to come.
+function silence(player) {
+  clearInterval(player.timer);
+  const now = context.currentTime;
+  const { gain } = player.gain;
+  gain.cancelScheduledValues(now);
+  gain.setValueAtTime(gain.value, now);
+  gain.linearRampToValueAtTime(0, now + RAMP);
+  for (const { source } of player.sources) {
+    try {
+      source.stop(now + RAMP + 0.001);
+    } catch {
+      // It has ended already.
+    }
+  }
+  setTimeout(() => player.gain.disconnect(), 100);
+}
+
+// No frame for a while: the page is not being drawn, though nobody may have said so (a host can
+// hide a page without telling it).
+const unseen = () => performance.now() - drawnAt > FRAME_WAIT;
+
+// The tune's look at what is due. Unseen, it stops, and goes on at its bar with the next frame.
+function pump() {
+  if (!tune) return;
+  if (unseen()) {
+    haltTune();
+    return;
+  }
+  schedule(tune);
+}
+
+// The sample's look at what is due. Unseen, it stops.
+function pumpSample() {
+  if (!sample) return;
+  if (unseen()) {
+    endSample();
+    return;
+  }
+  schedule(sample);
+}
+
+// Starts the tune at the beginning of the bar it stopped in, when it is wanted, switched on and can
+// sound. The tune and the Music bar's sample never sound together: a sample that still plays ends.
+function runTune() {
+  if (tune || !wanted || !volumes.music.on || !awake()) return;
+  endSample();
+  const gain = context.createGain();
+  gain.connect(rig.music);
+  tune = from(fromBar, gain);
+  tune.timer = setInterval(pump, TIMER);
   pump();
 }
 
@@ -522,20 +744,9 @@ function haltTune() {
   if (!tune) return;
   const stopped = tune;
   tune = null;
-  clearInterval(stopped.timer);
-  const now = context.currentTime;
-  const played = Math.max(0, now - stopped.origin) * pace;
+  const played = Math.max(0, context.currentTime - stopped.origin) * pace;
   fromBar = Math.floor(played / BAR) % BARS;
-  stopped.gain.gain.setValueAtTime(1, now);
-  stopped.gain.gain.linearRampToValueAtTime(0, now + RAMP);
-  for (const { source } of stopped.sources) {
-    try {
-      source.stop(now + RAMP + 0.001);
-    } catch {
-      // It has ended already.
-    }
-  }
-  setTimeout(() => stopped.gain.disconnect(), 100);
+  silence(stopped);
 }
 
 // The game calls this with every frame it draws: the tune only plays while the game is being drawn.
@@ -560,22 +771,17 @@ export function stopMusic() {
   haltTune();
 }
 
-// The Music switch.
-export function setMusic(on) {
-  musicOn = Boolean(on);
-  if (musicOn) runTune();
-  else haltTune();
-}
-
 // The game's level, with every frame and before the tune starts: the tune plays at that level's pace.
-// A change while it plays keeps its place: it goes on from where it is, at the new pace.
+// A change while it plays keeps its place: it goes on from where it is, at the new pace. So does
+// the Music bar's sample.
 export function setLevel(level) {
   const next = paceOf(level);
   if (next === pace) return;
-  if (tune) {
+  for (const player of [tune, sample]) {
+    if (!player) continue;
     const now = context.currentTime;
-    const reached = (now - tune.origin) * pace;  // where the tune is, in its own time
-    tune.origin = now - reached / next;
+    const reached = (now - player.origin) * pace;  // where it is, in the tune's own time
+    player.origin = now - reached / next;
   }
   pace = next;
 }
@@ -586,6 +792,12 @@ export function setLevel(level) {
 export function tuneBar() {
   if (!tune) return -1;
   return Math.floor((Math.max(0, context.currentTime - tune.origin) * pace) / BAR) % BARS;
+}
+
+// The bar of the tune that the Music bar's sample is playing, counted from 0; -1 while none plays.
+export function sampleBar() {
+  if (!sample) return -1;
+  return Math.floor((Math.max(0, context.currentTime - sample.origin) * pace) / BAR) % BARS;
 }
 
 // Where the tune is in its own time, in s from the top of its round (at the pace of level 1);

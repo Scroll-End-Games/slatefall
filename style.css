@@ -1,4 +1,4 @@
-/* Slatefall: the look (design v1.3, sections 6 and 8).
+/* Slatefall: the look (design v1.5, sections 6 and 8).
    Every colour, size, corner and shadow below comes from the variables in this first block.
    The canvases read their colours and sizes from them too. */
 :root {
@@ -91,7 +91,9 @@
   --dot: 2px;       /* one dot of the small labels, and one art pixel of the next piece */
   --lift: 4px;      /* how far a button's face stands above its lower edge */
   --menu: 320px;    /* the widest a panel's column of buttons gets */
-  --menu-key: 48px; /* the height of a button in a panel */
+  --menu-key: 48px; /* the height of a button in a panel, and of a volume bar */
+  --bar-block: 15px; /* a block of a volume bar, as wide as high: five pixels of the buttons (--px), in whole ones */
+  --bar-gap: 3px;    /* between two blocks of a volume bar: one pixel of the buttons */
   --sheet-pad: 16px; /* round what a panel holds */
   --words: 16px;    /* the size of a sentence */
   --leading: 1.4;   /* the height of its lines, in sizes of the sentence */
@@ -417,6 +419,12 @@ body::before {
   margin-top: var(--gap);
 }
 
+/* The foot of the menus holds two small lines, the version over the copyright line, with no room
+   between them (design section 6). */
+.pixel-line.small.foot {
+  height: calc(18 * var(--dot));
+}
+
 .pixel-line canvas,
 .title-art canvas,
 .how-picture canvas {
@@ -438,7 +446,8 @@ body::before {
   height: var(--title-high-small);
 }
 
-/* A button in a panel. */
+/* A button in a panel, and a volume bar, which is drawn as one. A finger that moves up or down on
+   either scrolls the panel (pan-y); app.js takes only a finger that moves sideways on a bar. */
 .key.wide {
   flex: none;
   width: 100%;
@@ -450,11 +459,18 @@ body::before {
   outline: none;
 }
 
-/* The line round the button that has the focus. It shows only while the keys are in use:
-   app.js marks the root at a key and takes the mark away at a finger or the mouse. */
+/* The line round the button or the volume bar that has the focus. It shows only while the keys are
+   in use: app.js marks the root at a key and takes the mark away at a finger or the mouse. */
 :root[data-keys] .key:focus {
   outline: var(--ring) solid var(--text);
   outline-offset: var(--ring);
+}
+
+/* While a game is played, the mouse pointer hides once it has rested: app.js marks the root, and takes
+   the mark away at any movement, when a panel opens, and whenever the game is not being played. */
+:root[data-hide-pointer],
+:root[data-hide-pointer] * {
+  cursor: none;
 }
 
 /* Sentences. */
