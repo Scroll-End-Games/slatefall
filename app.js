@@ -1092,13 +1092,54 @@ function inFrame() {
   }
 }
 
+// Where the game runs as a download file (design section 11), known by the address each one serves it
+// from: "android", the Android app (https, appassets.androidplatform.net); "pc", the files for Windows,
+// Mac and Linux (http, 127.0.0.1 or localhost, port 58174); null, a browser, also for a page that cannot
+// read its own address (design section 9, since version 0.2.1).
+function appPlace() {
+  try {
+    const { protocol, hostname, port } = window.location;
+    if (protocol === "https:" && hostname === "appassets.androidplatform.net" && !port) return "android";
+    if (protocol === "http:" && (hostname === "127.0.0.1" || hostname === "localhost") && port === "58174") return "pc";
+  } catch {
+    // no address to read: a browser's page
+  }
+  return null;
+}
+
+// In the Android app "Add to home screen" asks the app, which answers this request itself and shows
+// Android's own window for putting the icon on the home screen (design section 11.2). "asked": Android
+// has shown it, and the menu stays. Any other answer, none, or a failed request: the help with its one
+// line for the app. A second press while the request is on its way asks nothing more.
+const HOME_SCREEN_REQUEST = "app/home-screen";
+let askingHome = false;
+function askHomeScreen(from) {
+  if (askingHome) return;
+  askingHome = true;
+  let asked;
+  try {
+    asked = window.fetch(HOME_SCREEN_REQUEST, { cache: "no-store" }).then((reply) => (reply.ok ? reply.text() : ""));
+  } catch {
+    asked = Promise.resolve("");
+  }
+  asked
+    .catch(() => "")
+    .then((answer) => {
+      askingHome = false;
+      if (String(answer).trim() !== "asked" && (sheetName === "start" || sheetName === "paused")) showSheet("home", from);
+    });
+}
+
 // The two helps, as both menus offer them. A game that already runs from the home screen needs no help
 // with it, and inside another site's frame the help would put that site's page on the home screen, not
-// the game, and the game's offline worker does not install there (design section 9).
+// the game, and the game's offline worker does not install there (design section 9). In the Android
+// app the button asks the app itself; the files for a PC have no home screen, and leave it out.
 function helps(from) {
   const keys = [menuKey(T.howToPlay, () => showSheet("how", from)).button];
+  const place = appPlace();
   const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
-  if (!standalone && !inFrame()) keys.push(menuKey(T.homeScreen, () => showSheet("home", from)).button);
+  if (place === "android") keys.push(menuKey(T.homeScreen, () => askHomeScreen(from)).button);
+  else if (!place && !standalone && !inFrame()) keys.push(menuKey(T.homeScreen, () => showSheet("home", from)).button);
   return keys;
 }
 
@@ -1355,15 +1396,20 @@ const SHEETS = {
 
   // Three short how-tos (design section 9). On a PC its own comes first, then the phones' in their order
   // of version 0.1; on a phone the one that fits the phone first, the other phone's, then the PC's.
+  // In the Android app, when Android could not show its own window: one line instead (since 0.2.1).
   home(column) {
-    const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-    const phones = apple ? [T.home.iphone, T.home.android] : [T.home.android, T.home.iphone];
-    const order = onPC() ? [T.home.pc, ...phones] : [...phones, T.home.pc];
-    column.append(pixelLine(T.homeScreen, { kind: "title", tag: "h2" }), sentence(T.home.intro));
-    for (const how of order) {
-      const block = el("p", "words spaced");
-      block.append(el("strong", "", `${how.title}: `), how.text);
-      column.append(block);
+    if (appPlace() === "android") {
+      column.append(pixelLine(T.homeScreen, { kind: "title", tag: "h2" }), sentence(T.home.app));
+    } else {
+      const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+      const phones = apple ? [T.home.iphone, T.home.android] : [T.home.android, T.home.iphone];
+      const order = onPC() ? [T.home.pc, ...phones] : [...phones, T.home.pc];
+      column.append(pixelLine(T.homeScreen, { kind: "title", tag: "h2" }), sentence(T.home.intro));
+      for (const how of order) {
+        const block = el("p", "words spaced");
+        block.append(el("strong", "", `${how.title}: `), how.text);
+        column.append(block);
+      }
     }
     const back = menuKey(T.back, () => showSheet(sheetFrom || "paused"), { primary: true }).button;
     back.classList.add("spaced");

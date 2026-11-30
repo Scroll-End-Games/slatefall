@@ -4,7 +4,7 @@
 // Short words are drawn in the pixel lettering, which has capitals only; sentences use the phone's own typeface.
 
 export const TEXTS = {
-  version: "0.2.0",
+  version: "0.2.1",
   name: "Slatefall",
   // The name as its title shows it, large and in two lines; together they spell the name.
   nameLines: ["Slate", "fall"],
@@ -103,6 +103,8 @@ export const TEXTS = {
       title: "iPhone",
       text: "Open the game in Safari, tap the Share button, and choose \"Add to Home Screen\".",
     },
+    // In the Android app, when Android cannot show its own window for it (since version 0.2.1)
+    app: "Hold the Slatefall icon in your list of apps and drag it to your home screen.",
   },
 
   // What a screen reader is told when the game changes
