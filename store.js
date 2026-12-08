@@ -89,33 +89,44 @@ export function keep(storage, data, own = true) {
 }
 
 // ---------- The levels of the two volumes ----------
-// { v: 1, music, sounds }: for each volume the level it has while it is on, a whole number from 1
-// to 10. Whether it is on stays in "slatefall:v1", as in version 0.1. An entry that is not an object
-// with v: 1, and a level in it that is not a whole number from 1 to 10, count as missing.
+// { v: 1, music, sounds, start }: for each volume the level it has while it is on, a whole number
+// from 1 to 10, and, since version 0.2.2, `start`, the level a bar starts at (START). Whether it is on
+// stays in "slatefall:v1", as in version 0.1. An entry that is not an object with v: 1, and a level in
+// it that is not a whole number from 1 to 10, count as missing.
+// Since version 0.2.2 a bar starts at level 6, 16 dB under full (design v1.8, section 9); in versions
+// 0.2.0 and 0.2.1 it started at 10, full, which the owner found too loud. Their entries carry no
+// `start`: a level of 10 there is a bar never moved, so it starts at START as well; any other level
+// there is the player's own choice, and is kept. A page of 0.2.0 or 0.2.1 still open reads the
+// levels and leaves `start` out when it writes them back: the next page of 0.2.2 then reads a 10 as
+// START, never anything louder.
+export const START = 6;
 
-// Reads the two levels. A level that is missing or not usable is taken from `fallback`: 10, full,
-// unless said otherwise. Answers { music, sounds }; it never throws.
-export function loadVolume(storage, fallback = { music: 10, sounds: 10 }) {
+// Reads the two levels. A level that is missing or not usable is taken from `fallback`: START unless
+// said otherwise. Answers { music, sounds }; it never throws.
+export function loadVolume(storage, fallback = { music: START, sounds: START }) {
   const levels = { music: fallback.music, sounds: fallback.sounds };
   try {
     const text = storage.getItem(VOLUME);
     if (typeof text !== "string") return levels;
     const saved = JSON.parse(text);
     if (saved === null || typeof saved !== "object" || Array.isArray(saved) || saved.v !== 1) return levels;
-    if (whole(saved.music, 1, 10)) levels.music = saved.music;
-    if (whole(saved.sounds, 1, 10)) levels.sounds = saved.sounds;
+    // Kept by version 0.2.0 or 0.2.1 (no usable `start`): a level of 10 there starts at START.
+    const before = !whole(saved.start, 1, 10);
+    const level = (value) => (before && value === 10 ? START : value);
+    if (whole(saved.music, 1, 10)) levels.music = level(saved.music);
+    if (whole(saved.sounds, 1, 10)) levels.sounds = level(saved.sounds);
     return levels;
   } catch {
     return { music: fallback.music, sounds: fallback.sounds };
   }
 }
 
-// Writes the two levels into their own entry; a level that is not a whole number from 1 to 10 is
-// written as 10. Answers whether it worked; it never throws.
+// Writes the two levels into their own entry, with the level a bar starts at; a level that is not a
+// whole number from 1 to 10 is written as 10. Answers whether it worked; it never throws.
 export function saveVolume(storage, levels) {
   const level = (value) => (whole(value, 1, 10) ? value : 10);
   try {
-    storage.setItem(VOLUME, JSON.stringify({ v: 1, music: level(levels?.music), sounds: level(levels?.sounds) }));
+    storage.setItem(VOLUME, JSON.stringify({ v: 1, music: level(levels?.music), sounds: level(levels?.sounds), start: START }));
     return true;
   } catch {
     return false;

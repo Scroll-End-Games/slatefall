@@ -4,7 +4,7 @@
 // Short words are drawn in the pixel lettering, which has capitals only; sentences use the phone's own typeface.
 
 export const TEXTS = {
-  version: "0.2.1",
+  version: "0.2.2",
   name: "Slatefall",
   // The name as its title shows it, large and in two lines; together they spell the name.
   nameLines: ["Slate", "fall"],

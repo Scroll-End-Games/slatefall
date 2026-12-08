@@ -901,8 +901,8 @@ function setBar(kind, level, back) {
   return true;
 }
 
-// A bar's word: Off, or back on at the level it had (its last above 0, or 10 if it never had one), as
-// the switch did.
+// A bar's word: Off, or back on at the level it had (its last above 0, or the level a bar starts at,
+// 6, if it never had one), as the switch did.
 function pressWord(kind) {
   if (kind === "music") music = !music;
   else sounds = !sounds;
