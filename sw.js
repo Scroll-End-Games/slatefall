@@ -4,8 +4,8 @@
 // things in its name: the version of texts.js, and the mark of the files listed below.
 // test/offline.test.js works that mark out from the files and fails until it stands here: any
 // change to a file of the game then changes this file too, and phones stop showing the old game.
-const VERSION = "0.2.2";
-const STAMP = "c4aabc4f";
+const VERSION = "0.3.0";
+const STAMP = "0a4331cf";
 const CACHE = `slatefall-${VERSION}-${STAMP}`;
 
 // Every file the browser gets.
@@ -20,6 +20,7 @@ const FILES = [
   "sound.js",
   "store.js",
   "texts.js",
+  "privacy.html",
   "manifest.webmanifest",
   "icons/icon-180.png",
   "icons/icon-192.png",

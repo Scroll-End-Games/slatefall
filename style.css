@@ -1,4 +1,4 @@
-/* Slatefall: the look (design v1.5, sections 6 and 8).
+/* Slatefall: the look (design v1.9, sections 6 and 8).
    Every colour, size, corner and shadow below comes from the variables in this first block.
    The canvases read their colours and sizes from them too. */
 :root {
@@ -85,7 +85,10 @@
   --part-gap: 16px; /* between the parts of the header */
   --label-gap: 5px; /* between a small label and what stands under it */
   --margin: 4px;    /* from the panel's edges to the well area */
-  --keys: 64px;     /* the height of the five steering buttons */
+  --keys: 64px;     /* the height of the five steering buttons, at least */
+  --keys-most: 92px; /* and at most: on a phone they take the room a tall screen leaves under the well */
+  --keys-large: 80px; /* from this height on their pictures are drawn larger, in pixels of --px-large */
+  --px-large: 4px;
   --pause: 44px;    /* the pause button */
   --px: 3px;        /* one pixel of the buttons, their pictures and the numbers */
   --dot: 2px;       /* one dot of the small labels, and one art pixel of the next piece */
@@ -104,9 +107,13 @@
   --title-high-small: 115px; /* and above "How to play" at the first start: 46 of 2.5 px */
 
   /* How long things take to move. With "reduce motion" on, all of them are 0 (see below) */
-  --glide: 60ms;     /* the falling piece, from square to square */
-  --fade: 180ms;     /* a full row, before the rows above come down */
-  --press: 90ms;     /* a piece that settles gives a short press */
+  --glide: 40ms;     /* the falling piece, from square to square */
+  --fade: 160ms;     /* a full row, before the rows above come down */
+  --fall: 110ms;     /* the rows above, down to their new place */
+  --burst: 460ms;    /* the chips of a full row fly and fall */
+  --rise: 720ms;     /* the points of full rows rise over the well */
+  --trail: 140ms;    /* the trail of a drop at once */
+  --press: 90ms;     /* a piece that settles gives a short press, and the well under a drop at once */
   --level-up: 900ms; /* a new level stays marked in the header */
   --over: 400ms;     /* the last piece stands before the Game over panel shows */
   --sheet-in: 120ms; /* a panel fades in */
@@ -192,6 +199,10 @@
     --sheet-in: 0ms;
     --title: 0ms;
     --rain: 0ms;
+    --fall: 0ms;
+    --burst: 0ms;
+    --rise: 0ms;
+    --trail: 0ms;
   }
 }
 
@@ -204,6 +215,10 @@
   --sheet-in: 0ms;
   --title: 0ms;
   --rain: 0ms;
+  --fall: 0ms;
+  --burst: 0ms;
+  --rise: 0ms;
+  --trail: 0ms;
 }
 
 *,
@@ -343,6 +358,60 @@ body::before {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: var(--gap);
+}
+
+/* A press in the gap between two buttons, or under them, is a press on the nearest one: a thumb that
+   lands a little off still steers. Drop alone, which cannot be taken back, is no wider than it is drawn:
+   its neighbours take the whole gap. The first and the last reach to the edge of the screen. The room an
+   iPhone keeps for its home bar stays free. */
+.keys .key::after {
+  content: "";
+  position: absolute;
+  inset: calc(var(--gap) / -2) calc(var(--gap) / -2) calc(-1 * var(--pad));
+}
+
+.keys .key[data-act="left"]::after {
+  left: calc(-1 * var(--pad));
+}
+
+.keys .key[data-act="down"]::after {
+  right: calc(-1 * var(--gap));
+}
+
+.keys .key[data-act="drop"]::after {
+  left: 0;
+  right: 0;
+}
+
+.keys .key[data-act="turn"]::after {
+  left: calc(-1 * var(--gap));
+  right: calc(-1 * var(--pad));
+}
+
+/* On a phone the buttons take the room that a tall screen leaves once the well is as wide as it can be:
+   the page's height less all that stands above and under them. 14.25 / 8.25 is the well with its frame,
+   its height to its width (design section 6). */
+@media (pointer: coarse) {
+  /* A browser that does not know dvh keeps the height above: a height it cannot work out would be none. */
+  @supports (height: 100dvh) {
+    .keys {
+      height: clamp(
+        var(--keys),
+        100dvh - var(--inset-top) - var(--inset-bottom) - 2 * var(--pad) - var(--gap) - var(--header) - var(--gap) - var(--margin)
+          - (min(100vw, var(--column)) - var(--inset-left) - var(--inset-right) - 2 * var(--pad) - 2 * var(--margin)) * 14.25 / 8.25,
+        var(--keys-most)
+      );
+    }
+  }
+}
+
+/* On a low phone screen the menus' rows stand a little closer and are 44 px high, still a whole
+   finger's: Paused, with the switch Vibration among them, then fits without scrolling. */
+@media (pointer: coarse) and (max-height: 720px) {
+  .sheet-body {
+    --menu-key: 44px;
+    --gap: 6px;
+  }
 }
 
 /* A panel: Paused, Game over, How to play, the help for the home screen. It lies on the screen

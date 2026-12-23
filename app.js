@@ -1,4 +1,4 @@
-// Slatefall: the screen and the loop (design v1.5, sections 6, 7, 9 and 10).
+// Slatefall: the screen and the loop (design v1.9, sections 6, 7, 9 and 10).
 // Draws the state, keeps the beat, shows the panels, and hands buttons, fingers, keys and the mouse to the rules.
 import {
   WIDTH, HEIGHT, cells, fits, newGame, move, rotate, softDrop, hardDrop, tick, landing, interval, pause, resume,
@@ -8,7 +8,9 @@ import {
   barLayout, levelAt, partAt,
 } from "./pixel.js";
 import { startInput } from "./input.js";
-import { KEY, VOLUME, CONTROLS, load, keep, loadVolume, saveVolume, loadControls, saveControls } from "./store.js";
+import {
+  KEY, VOLUME, CONTROLS, VIBRATION, load, keep, loadVolume, saveVolume, loadControls, saveControls, loadVibration, saveVibration,
+} from "./store.js";
 import * as audio from "./sound.js";
 import { TEXTS as T } from "./texts.js";
 
@@ -79,6 +81,7 @@ let music = kept.music;    // the Music switch: on or off
 let sounds = kept.sounds;  // the Sounds switch: on or off
 let levels = loadVolume(storage);  // the level of each volume while it is on, 1 to 10 (design section 9)
 let mouse = loadControls(storage).mouse;  // the switch Mouse controls: on or off (design section 9)
+let vibration = loadVibration(storage).on;  // the switch Vibration: on or off (design section 9)
 let seen = kept.seen;      // "How to play" has been closed once
 let newBest = false;
 
@@ -103,12 +106,64 @@ const onPC = () => !coarse.matches;
 // every press, so that a change counts at once.
 const mouseControls = () => mouse && onPC();
 
-// Saves everything: the three entries of design section 9. A game that is over is not a game in
+// ---------- The phone's vibration (design section 10) ----------
+
+// What the game lets the hand feel, softest first, as patterns for the browser's own vibration, in ms.
+// The apps for a phone do not use them: they take the word alone and answer it with the phone's own touch
+// feedback, which needs no permission (design section 11).
+const BUZZES = { tick: 6, land: 10, drop: 16, rows: [18, 40, 18], four: [22, 40, 22, 40, 34], over: 60 };
+
+// The app's own way to the phone's touch feedback: a function that takes one word of BUZZES, or null in
+// a browser and in the files for a PC.
+const appBuzz = (() => {
+  try {
+    const android = window.SlatefallTouch;
+    if (android && typeof android.buzz === "function") return (word) => android.buzz(word);
+    const apple = window.webkit?.messageHandlers?.slatefall;
+    if (apple && typeof apple.postMessage === "function") return (word) => apple.postMessage(word);
+  } catch {
+    // no app: a browser's page
+  }
+  return null;
+})();
+
+// The phone can vibrate for the game: in an app for a phone, or in a browser that offers it on a touch
+// screen. An iPhone's browser does not, and there the switch Vibration is not shown.
+const canBuzz = () => appBuzz !== null || (coarse.matches && typeof navigator.vibrate === "function");
+
+// Lets the hand feel one of BUZZES. Whatever goes wrong with it, the game goes on without it. A new one
+// ends the one before, so a step or a landing stays unfelt until a longer one, as that of full rows, is over.
+let feltUntil = -Infinity;
+function buzz(word) {
+  if (!vibration || broken || !canBuzz()) return;
+  const now = performance.now();
+  if ((word === "tick" || word === "land") && now < feltUntil) return;
+  feltUntil = now + [BUZZES[word]].flat().reduce((sum, ms) => sum + ms, 0);
+  try {
+    if (appBuzz) appBuzz(word);
+    // A browser lets a page vibrate only once it has been touched, and says so in the console before.
+    else if (navigator.userActivation?.hasBeenActive !== false) navigator.vibrate(BUZZES[word]);
+  } catch {
+    // Nothing is felt, and nothing else changes.
+  }
+}
+
+// Compares the state before and after a call, as soundFor does, and lets the hand feel the one thing
+// that matters most: the end of the game, four rows, rows, a drop at once, a landing, a turn or a step
+// sideways. A piece that only falls is not felt.
+function feelFor(before, after, fn) {
+  if (after.well !== before.well) {
+    const rows = after.rows - before.rows;
+    buzz(after.status === "over" ? "over" : rows >= 4 ? "four" : rows > 0 ? "rows" : fn === hardDrop ? "drop" : "land");
+  } else if (fn === move || fn === rotate) buzz("tick");
+}
+
+// Saves everything: the four entries of design section 9. A game that is over is not a game in
 // progress. Another page of the game may have saved since this one loaded (a tab left open beside
 // the game on the home screen), so no page ever lowers the best score, and a page that has not played
-// leaves the saved game alone (keep, in store.js). The levels and the switch Mouse controls go into
-// entries of their own, which no page of version 0.1 writes; a page that does not show the switch
-// leaves its entry alone. After a fault nothing is written: what was kept stays as it was.
+// leaves the saved game alone (keep, in store.js). The levels and the switches Mouse controls and
+// Vibration go into entries of their own, which no page of version 0.1 writes; a page that does not show
+// a switch leaves its entry alone. After a fault nothing is written: what was kept stays as it was.
 function persist() {
   if (broken) return;
   const written = keep(storage, { best, dark, music, sounds, seen, game: game.status !== "over" ? game : null }, mine);
@@ -120,7 +175,8 @@ function persist() {
   const switched = !onPC() || saveControls(storage, { mouse });
   // What could not be kept stays unsaved: it is tried again at the next save and when the page
   // closes. The menu says in one plain line whether anything can be kept (finding A07).
-  const failed = !written || !leveled || !switched;
+  const felt = !canBuzz() || saveVibration(storage, { on: vibration });
+  const failed = !written || !leveled || !switched || !felt;
   unsaved = failed;
   if (lost !== failed) {
     lost = failed;
@@ -148,6 +204,7 @@ function apply(fn, ...args) {
   // A soft drop that moves the piece, or a drop at once, starts the count of the beat again.
   if (fn === softDrop || fn === hardDrop) beat = 0;
   soundFor(before, after, fn);
+  feelFor(before, after, fn);
   if (after.status === "over" && before.status !== "over") endGame();
   else if (after.level !== before.level || after.status !== before.status) tellStatus();
   // Saved when a piece settles, and when the game pauses, goes on or ends.
@@ -157,9 +214,14 @@ function apply(fn, ...args) {
 
 // ---------- Movement that follows the state (design section 6) ----------
 
-let motion = { glide: 0, fade: 0, press: 0, level: 0, over: 0, title: 0, rain: 0 };  // ms, read from style.css
+let motion = { glide: 0, fade: 0, fall: 0, burst: 0, rise: 0, trail: 0, press: 0, level: 0, over: 0, title: 0, rain: 0 };  // ms, read from style.css
 let glide = null;    // the falling piece on its way: { fromX, fromY, start }, in squares
-let fading = null;   // full rows going: { well, rows, start }, the well as it was with them
+let fading = null;   // full rows going: { well, rows, by, start }, the well as it was with them
+let coming = null;   // the rows above on their way down: { by, start }, by[y] squares still to fall for row y
+let chips = null;    // the chips of full rows: { bits: [{ x, y, vx, vy, tone, life }], start }, in art pixels
+let points = null;   // the points of full rows over the well: { text, row, start }
+let trail = null;    // the trail of a drop at once: { columns: [{ x, from, to }], start }, in squares
+let thud = -Infinity;  // when a drop at once last hit the ground: the whole well gives a little
 let pressing = null; // a settled piece giving its short press: { squares, start }
 let levelUp = -Infinity;  // when the level last went up
 let overTimer = 0;
@@ -263,7 +325,8 @@ const clickedBack = () => selfPaused && sheetName === "paused" && (away || !docu
 function shownPiece(now) {
   const { piece } = game;
   if (!glide || !piece) return piece;
-  const t = (now - glide.start) / motion.glide;
+  // A frame's time can lie a little before the change it draws, which counts from the moment it was made.
+  const t = Math.max(0, (now - glide.start) / motion.glide);
   if (!(t < 1)) {
     glide = null;
     return piece;
@@ -281,23 +344,79 @@ function moveFor(before, after, fn, drawn, now) {
     }
     return;
   }
-  // A piece settled. The next one starts at the top without a glide.
+  // A piece settled. The next one starts at the top without a glide. The chips and the points of the
+  // rows before may go on: they lie over the well and hide nothing that counts.
   glide = null;
   fading = null;
+  coming = null;
   pressing = null;
   const settled = fn === hardDrop ? landing(before) : before.piece;
   if (!settled) return;
   const squares = cells(settled.kind, settled.rot).map(([x, y]) => [settled.x + x, settled.y + y]);
+  if (fn === hardDrop) dropped(before.piece, settled, now);
   if (after.rows > before.rows && motion.fade > 0) {
     // Full rows fade before the rows above come down: until then the well is shown as it was.
     const well = before.well.map((row) => row.slice());
     for (const [x, y] of squares) well[y][x] = settled.kind;
     const rows = well.map((row, y) => (row.includes(0) ? -1 : y)).filter((y) => y >= 0);
-    fading = { well, rows, start: now };
+    // The rows that stay, from top to bottom, take the lowest places of the new well.
+    const stay = well.map((_, y) => y).filter((y) => !rows.includes(y));
+    const by = [...rows.map(() => 0), ...stay.map((y, i) => rows.length + i - y)];
+    fading = { well, rows, by, start: now };
+    if (motion.burst > 0) chips = { bits: chipsOf(well, rows), start: now };
+    // The points of the rows alone, without those of the squares a drop at once fell through.
+    const forRows = after.score - before.score - (settled.y - before.piece.y);
+    if (motion.rise > 0) points = { text: `+${thousands(forRows)}`, row: rows[0], start: now };
   } else if (after.rows === before.rows && motion.press > 0) {
     pressing = { squares, start: now };
   }
   if (after.level > before.level) levelUp = now;
+}
+
+// A drop at once: a trail from where the piece was to where it lies, one strip per column, and the well
+// gives a little under it. A drop of a square or two is no more than a landing.
+function dropped(from, to, now) {
+  if (to.y - from.y < 3) return;
+  if (motion.press > 0) thud = now;
+  if (!(motion.trail > 0)) return;
+  const tops = new Map();
+  for (const [x, y] of cells(from.kind, from.rot)) tops.set(x, Math.min(y, tops.get(x) ?? y));
+  trail = { columns: [...tops].map(([x, y]) => ({ x: from.x + x, from: from.y + y, to: to.y + y })), start: now };
+}
+
+// The chips of full rows: a few bits of every block, thrown up and to the side, in the tones of the look.
+const CHIPS = 3;        // of every block
+const GRAVITY = 420;    // art pixels per second per second
+function chipsOf(well, rows) {
+  const bits = [];
+  for (const y of rows) {
+    for (let x = 0; x < WIDTH; x++) {
+      for (let i = 0; i < CHIPS; i++) {
+        bits.push({
+          x: x * ART + Math.random() * (ART - 1),
+          y: y * ART + Math.random() * (ART - 1),
+          vx: (Math.random() - 0.5) * 90 + (x - (WIDTH - 1) / 2) * 6,
+          vy: -30 - Math.random() * 70,
+          tone: 1 + (i % 2),
+          life: 0.55 + Math.random() * 0.45,  // of the time the burst takes
+        });
+      }
+    }
+  }
+  return bits;
+}
+
+// Nothing moves on the well any more: a new game, or a game taken over from another page.
+function stand() {
+  glide = null;
+  fading = null;
+  coming = null;
+  chips = null;
+  points = null;
+  trail = null;
+  thud = -Infinity;
+  pressing = null;
+  levelUp = -Infinity;
 }
 
 // Something is still moving, or has just stopped: the screen is drawn again on this frame.
@@ -305,10 +424,18 @@ function moveFor(before, after, fn, drawn, now) {
 // the rows that come down, the piece at rest, the level without its plate.
 let wasMoving = false;
 function moving(now) {
-  if (fading && now - fading.start >= motion.fade) fading = null;
+  if (fading && now - fading.start >= motion.fade) {
+    // The full rows are gone: the rows above them fall to their new place.
+    coming = motion.fall > 0 ? { by: fading.by, start: fading.start + motion.fade } : null;
+    fading = null;
+  }
+  if (coming && now - coming.start >= motion.fall) coming = null;
+  if (chips && now - chips.start >= motion.burst) chips = null;
+  if (points && now - points.start >= motion.rise) points = null;
+  if (trail && now - trail.start >= motion.trail) trail = null;
   if (pressing && now - pressing.start >= motion.press) pressing = null;
   if (glide && now - glide.start >= motion.glide) glide = null;
-  const still = Boolean(glide || fading || pressing) || now - levelUp < motion.level;
+  const still = Boolean(glide || fading || coming || chips || points || trail || pressing) || now - thud < motion.press || now - levelUp < motion.level;
   const draw = still || wasMoving;
   wasMoving = still;
   return draw;
@@ -357,10 +484,7 @@ function endGame() {
 function startGame() {
   if (broken) return;
   clearTimeout(overTimer);
-  glide = null;
-  fading = null;
-  pressing = null;
-  levelUp = -Infinity;
+  stand();
   best = Math.max(best, game.score);
   game = newGame(newSeed());
   mine = true;
@@ -491,6 +615,8 @@ function readLook() {
     titleHigh: size("--title-high"),
     titleSmall: size("--title-high-small"),
     px: size("--px"),
+    pxLarge: size("--px-large"),
+    keysLarge: size("--keys-large"),
     dot: size("--dot"),
     lift: size("--lift"),
     barBlock: pixels("--bar-block", 3),  // a block of a volume bar, in pixels of the buttons
@@ -498,8 +624,14 @@ function readLook() {
   };
   // The browser's own bars take the page colour of the side in use.
   for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.content = look.page;
+  // In the Android app the room behind the phone's own bars takes the same colour, also with the switch Dark.
+  try {
+    window.SlatefallTouch?.ground?.(look.page);
+  } catch {
+    // The bars keep the colour of the phone's own side.
+  }
   // How long things take to move, in ms; all 0 with "reduce motion" on.
-  motion = { glide: size("--glide"), fade: size("--fade"), press: size("--press"), level: size("--level-up"), over: size("--over"), title: size("--title"), rain: size("--rain") };
+  motion = { glide: size("--glide"), fade: size("--fade"), fall: size("--fall"), burst: size("--burst"), rise: size("--rise"), trail: size("--trail"), press: size("--press"), level: size("--level-up"), over: size("--over"), title: size("--title"), rain: size("--rain") };
   // The one button a panel wants pressed first wears the colours the other way round.
   look.primary = { key: look.icon, edge: look.edge, icon: look.key };
 }
@@ -625,9 +757,12 @@ function drawHeader() {
 const DISSOLVE = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
 function drawWell(now) {
-  const { ctx, a, cell, wellX, wellY, tiles } = geo;
+  const { ctx, a, cell, wellX, tiles } = geo;
   const wide = WIDTH * cell;
   const high = HEIGHT * cell;
+  // Under a drop at once the whole well gives half an art pixel and comes back.
+  const sway = (from) => Math.max(0, Math.sin((Math.PI * (now - from)) / motion.press));
+  const wellY = geo.wellY + (now - thud < motion.press ? Math.round((a / 2) * sway(thud)) : 0);
 
   // The frame, one art pixel wide, and the well inside it.
   ctx.fillStyle = look.frame;
@@ -648,15 +783,30 @@ function drawWell(now) {
   ctx.rect(wellX, wellY, wide, high);
   ctx.clip();
 
-  // The settled blocks. While full rows fade, the well is shown as it was with them.
+  // The trail of a drop at once: a strip over each column the piece fell through, every other line of it
+  // left out, that draws together towards the piece.
+  if (trail) {
+    const t = Math.min(1, Math.max(0, (now - trail.start) / motion.trail));
+    ctx.fillStyle = look.grid;
+    for (const { x, from, to } of trail.columns) {
+      for (let j = Math.round((from + (to - from) * t) * ART); j < to * ART; j += 2) {
+        ctx.fillRect(wellX + x * cell + a, wellY + j * a, cell - 2 * a, a);
+      }
+    }
+  }
+
+  // The settled blocks. While full rows fade, the well is shown as it was with them; then the rows
+  // above them fall, faster and faster, to where they are.
   const well = fading ? fading.well : game.well;
+  const fallen = coming ? Math.min(1, Math.max(0, (now - coming.start) / motion.fall)) ** 2 : 1;
+  const above = (y) => (coming ? Math.round(coming.by[y] * cell * (1 - fallen)) : 0);
   // A piece that has just settled gives a short press: one art pixel down and back.
-  const dip = pressing ? Math.round(a * Math.sin((Math.PI * (now - pressing.start)) / motion.press)) : 0;
+  const dip = pressing ? Math.round(a * sway(pressing.start)) : 0;
   const pressed = (x, y) => dip > 0 && pressing.squares.some(([px, py]) => px === x && py === y);
   for (let y = 0; y < HEIGHT; y++) {
     for (let x = 0; x < WIDTH; x++) {
       const kind = well[y][x];
-      if (kind) ctx.drawImage(tiles[slotOf(kind)], wellX + x * cell, wellY + y * cell + (pressed(x, y) ? dip : 0));
+      if (kind) ctx.drawImage(tiles[slotOf(kind)], wellX + x * cell, wellY + y * cell - above(y) + (pressed(x, y) ? dip : 0));
     }
   }
 
@@ -671,6 +821,20 @@ function drawWell(now) {
         }
       }
     }
+  }
+
+  // The points of full rows rise from where the rows were, on a plate, the colours the other way round, as a
+  // new level stands in the header: behind the falling piece and its shadow, which count for more.
+  if (points) {
+    const { u } = geo;
+    const t = Math.max(0, (now - points.start) / motion.rise);
+    const plateW = textWidth(points.text, u) + 6 * u;
+    const plateH = (SIGN_HEIGHT + 4) * u;
+    const top = points.row * cell - Math.round(1.5 * cell * (1 - (1 - t) ** 3));
+    const plateX = wellX + Math.round((wide - plateW) / 2);
+    const plateY = wellY + Math.max(a, top);
+    pixelRect(ctx, plateX, plateY, plateW, plateH, u, look.text);
+    drawText(ctx, points.text, plateX + 3 * u, plateY + 2 * u, u, look.screen);
   }
 
   const { piece } = game;
@@ -703,6 +867,17 @@ function drawWell(now) {
     const pieceY = wellY + Math.round(shown.y * cell);
     for (const [x, y] of cells(piece.kind, piece.rot)) {
       ctx.drawImage(tiles[slotOf(piece.kind)], pieceX + x * cell, pieceY + y * cell);
+    }
+  }
+
+  // The chips of full rows, one art pixel each, thrown up and falling.
+  if (chips) {
+    const since = Math.max(0, now - chips.start);
+    const s = since / 1000;
+    for (const { x, y, vx, vy, tone, life } of chips.bits) {
+      if (since > life * motion.burst) continue;
+      ctx.fillStyle = look.tones[tone];
+      ctx.fillRect(wellX + Math.round((x + vx * s) * a), wellY + Math.round((y + vy * s + (GRAVITY * s * s) / 2) * a), a, a);
     }
   }
   ctx.restore();
@@ -757,7 +932,9 @@ function setPressed(button, down) {
 // The buttons of the game screen: the pause button and the five steering buttons.
 for (const button of gameButtons) {
   painted.set(button, (ctx, w, h) => {
-    drawKey(ctx, w, h, geo.u, geo.px(look.lift), look, button.dataset.icon, pressed.has(button));
+    // A tall button, as a phone's screen allows, has a larger picture.
+    const large = h >= geo.px(look.keysLarge) ? Math.max(geo.u, geo.px(look.pxLarge)) : geo.u;
+    drawKey(ctx, w, h, geo.u, geo.px(look.lift), look, button.dataset.icon, pressed.has(button), large);
   });
 }
 
@@ -1067,11 +1244,20 @@ function volumeBar(kind) {
   return row;
 }
 
-// The volume bars and the switches that both menus hold: the bars Music and Sounds, the switch Dark,
-// and on a PC, right after it, the switch Mouse controls (design section 6): it counts at once, and
-// turned Off the pointer shows again at once.
-function controls() {
+// The volume bars and the switches of the menus (design section 6): in both, the bars Music and Sounds
+// and the switch Dark, and right after it on a PC the switch Mouse controls, which counts at once, and
+// turned Off the pointer shows again at once. On a phone that can vibrate, Paused has the switch
+// Vibration there, which is felt as it is turned On; the menu a visit starts with leaves it out, so
+// that its title keeps its room on a low screen.
+function controls(menu) {
   const keys = [volumeBar("music"), volumeBar("sounds"), switchKey(T.dark, isDark, () => setDark(!isDark())).button];
+  if (menu === "paused" && canBuzz()) {
+    keys.push(switchKey(T.vibration, () => vibration, () => {
+      vibration = !vibration;
+      buzz("drop");
+      persist();
+    }).button);
+  }
   if (onPC()) {
     keys.push(switchKey(T.mouseControls, () => mouse, () => {
       mouse = !mouse;
@@ -1093,13 +1279,15 @@ function inFrame() {
 }
 
 // Where the game runs as a download file (design section 11), known by the address each one serves it
-// from: "android", the Android app (https, appassets.androidplatform.net); "pc", the files for Windows,
+// from: "android", the Android app (https, appassets.androidplatform.net); "iphone", the iPhone app (its
+// own scheme, slatefall:); "pc", the files for Windows,
 // Mac and Linux (http, 127.0.0.1 or localhost, port 58174); null, a browser, also for a page that cannot
 // read its own address (design section 9, since version 0.2.1).
 function appPlace() {
   try {
     const { protocol, hostname, port } = window.location;
     if (protocol === "https:" && hostname === "appassets.androidplatform.net" && !port) return "android";
+    if (protocol === "slatefall:") return "iphone";
     if (protocol === "http:" && (hostname === "127.0.0.1" || hostname === "localhost") && port === "58174") return "pc";
   } catch {
     // no address to read: a browser's page
@@ -1133,7 +1321,8 @@ function askHomeScreen(from) {
 // The two helps, as both menus offer them. A game that already runs from the home screen needs no help
 // with it, and inside another site's frame the help would put that site's page on the home screen, not
 // the game, and the game's offline worker does not install there (design section 9). In the Android
-// app the button asks the app itself; the files for a PC have no home screen, and leave it out.
+// app the button asks the app itself; the iPhone app stands on the home screen already, and the files
+// for a PC have none: both leave it out.
 function helps(from) {
   const keys = [menuKey(T.howToPlay, () => showSheet("how", from)).button];
   const place = appPlace();
@@ -1287,7 +1476,7 @@ const SHEETS = {
       titleArt(),
       ...bestLine(),
       menuKey(T.play, play, { primary: true }).button,
-      ...controls(),
+      ...controls("start"),
       ...helps("start"),
       ...unkeptLine(),
       footLines(),
@@ -1319,7 +1508,7 @@ const SHEETS = {
       ...bestLine(),
       menuKey(T.resume, resumeGame, { primary: true }).button,
       fresh.button,
-      ...controls(),
+      ...controls("paused"),
       ...helps("paused"),
       ...unkeptLine(),
       footLines(),
@@ -1334,6 +1523,8 @@ const SHEETS = {
       pixelLine(`${T.best} ${thousands(best)}`),
     );
     if (newBest) column.append(pixelLine(T.newBest, { small: true }));
+    // How far the game came: its level and its rows.
+    column.append(pixelLine(`${T.level} ${game.level}   ${T.rows} ${thousands(game.rows)}`, { small: true }));
     // New game rests for a moment after the end of a game. It wears the colours of the button to
     // press only once it answers, and a press that comes too soon puts that moment off.
     let timer = 0;
@@ -1389,9 +1580,22 @@ const SHEETS = {
     });
     column.append(sentence(also, "words spaced"));
     const close = sheetFrom ? menuKey(T.back, () => showSheet(sheetFrom), { primary: true }) : menuKey(T.play, play, { primary: true });
-    close.button.classList.add("spaced");
-    column.append(close.button);
+    // From a menu it also leads to the privacy text, which both stores want inside an app.
+    const more = sheetFrom ? [menuKey(T.privacy.title, () => showSheet("privacy", sheetFrom)).button] : [];
+    const foot = [...more, close.button];
+    foot[0].classList.add("spaced");
+    column.append(...foot);
     return T.howToPlay;
+  },
+
+  // What the game keeps and what it sends: the words of privacy.html, the page the stores link to.
+  privacy(column) {
+    column.append(pixelLine(T.privacy.title, { kind: "title", tag: "h2" }));
+    for (const line of T.privacy.lines) column.append(sentence(line, "words spaced"));
+    const back = menuKey(T.back, () => showSheet(sheetFrom || "paused"), { primary: true }).button;
+    back.classList.add("spaced");
+    column.append(back);
+    return T.privacy.title;
   },
 
   // Three short how-tos (design section 9). On a PC its own comes first, then the phones' in their order
@@ -1463,7 +1667,9 @@ const menuShows = (name) => JSON.stringify(name === "how"
   ? [name, onPC(), mouseControls()]
   : name === "home"
   ? [name, onPC()]
-  : [name, best, shownLevel("music"), shownLevel("sounds"), isDark(), onPC(), mouseControls(), lost, game.score > 0 || game.well.some((row) => row.some((v) => v !== 0))]);
+  : name === "privacy"
+  ? [name]
+  : [name, best, shownLevel("music"), shownLevel("sounds"), isDark(), onPC(), mouseControls(), canBuzz() && vibration, lost, game.score > 0 || game.well.some((row) => row.some((v) => v !== 0))]);
 let shownMenu = "";  // what the open panel showed when it was built
 
 // Builds the open menu or How to play again, as `name`, with what is known now, but only when that has
@@ -1496,10 +1702,7 @@ function refreshSheet(name, force = false) {
 function takeGame() {
   const back = broughtBack(load(storage).game);
   game = back ?? pause(newGame(newSeed()));
-  glide = null;
-  fading = null;
-  pressing = null;
-  levelUp = -Infinity;
+  stand();
   falling++;
   dirty = true;
   return back !== null;
@@ -1521,6 +1724,7 @@ function takeOver() {
   const there = load(storage);
   const heard = loadVolume(storage, levels);
   const switched = loadControls(storage, { mouse });
+  vibration = loadVibration(storage, { on: vibration }).on;
   if (switched.mouse !== mouse) {
     mouse = switched.mouse;
     restPointer();
@@ -1696,7 +1900,10 @@ try {
     buttons: gameButtons.map((element) => ({ element, act: element.dataset.act })),
     press: setPressed,
     // A finger on the panel below the header steers too.
-    strokes: { element: panel, top: () => wellArea.getBoundingClientRect().top - 1, open: () => !sheetName, piece: () => falling },
+    strokes: {
+      element: panel, top: () => wellArea.getBoundingClientRect().top - 1, open: () => !sheetName, piece: () => falling,
+      move: (dx) => !sheetName && apply(move, dx),
+    },
     squareSize: () => (geo ? geo.cell / geo.ratio : 32),
     unlock,
     playing,
@@ -1745,9 +1952,9 @@ try {
     if (event.persisted) takeOver();
   });
 
-  // Another page of the game has kept something (finding A06), in any of the three entries.
+  // Another page of the game has kept something (finding A06), in any of the four entries.
   window.addEventListener("storage", (event) => {
-    if (event.storageArea === storage && (event.key === KEY || event.key === VOLUME || event.key === CONTROLS) && event.newValue !== null) takeOver();
+    if (event.storageArea === storage && (event.key === KEY || event.key === VOLUME || event.key === CONTROLS || event.key === VIBRATION) && event.newValue !== null) takeOver();
   });
 
   // Draw again when the screen changes size, sharpness or side.
@@ -1809,6 +2016,7 @@ export const check = {
     return {
       times: { ...motion },
       glide: Boolean(glide), fading: fading ? fading.rows.slice() : null, pressing: Boolean(pressing),
+      coming: coming ? coming.by.slice() : null, chips: chips ? chips.bits.length : 0, points: points?.text ?? null, trail: Boolean(trail), thud: now - thud < motion.press,
       levelUp: now - levelUp < motion.level,
       shown: shown && { x: shown.x, y: shown.y },
     };

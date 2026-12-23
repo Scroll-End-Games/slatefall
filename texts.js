@@ -4,7 +4,7 @@
 // Short words are drawn in the pixel lettering, which has capitals only; sentences use the phone's own typeface.
 
 export const TEXTS = {
-  version: "0.2.2",
+  version: "0.3.0",
   name: "Slatefall",
   // The name as its title shows it, large and in two lines; together they spell the name.
   nameLines: ["Slate", "fall"],
@@ -14,6 +14,7 @@ export const TEXTS = {
   level: "Level",
   next: "Next",
   best: "Best",
+  rows: "Rows",
 
   // What the buttons are called, for screen readers
   buttons: {
@@ -40,6 +41,8 @@ export const TEXTS = {
   music: "Music",
   sounds: "Sounds",
   dark: "Dark",
+  // The switch for the phone's soft vibration, in Paused right after Dark, on a phone that can (design section 6)
+  vibration: "Vibration",
   // The switch for the controls of version 0.2 on a PC, in both menus right after Dark (design section 6)
   mouseControls: "Mouse controls",
   on: "On",
@@ -85,6 +88,19 @@ export const TEXTS = {
       "Fill a row from wall to wall and it disappears.",
     ],
     mouseAlso: "Mouse in your left hand? J and L move, K falls faster, I turns. The arrow keys and X work too. Escape or P pauses.",
+  },
+
+  // The privacy text, in the panel How to play leads to from a menu, and word for word in privacy.html,
+  // the page both stores link to (test/offline.test.js compares the two).
+  privacy: {
+    title: "Privacy",
+    lines: [
+      "Slatefall keeps three things on your device: the game in progress, your best score and your settings.",
+      "It sends nothing to us or to anyone else. It has no accounts, no ads and no tracking, and it asks for no permissions.",
+      "To remove what it keeps, remove the app, or clear this site's data in your browser.",
+      "The store or website you get the game from keeps its own records, under its own privacy policy.",
+      "Slatefall is made by Scroll End Games. Questions? Write to us under the game's page on scroll-end-games.itch.io.",
+    ],
   },
 
   // Help for the home screen: one short how-to per kind of phone, and since version 0.2 one for a PC

@@ -301,14 +301,15 @@ export const partAt = (bar, x) => (x < bar.wordEnd ? "word" : "bar");
 // or, when there is a value, the label on the left and the value on the right; or a volume bar,
 // { label, dot, level, bar }: the label on the left and, laid out by barLayout, the ten blocks, the
 // first `level` of them filled and the others an outline one pixel wide, all in the icon colour.
-export function drawKey(ctx, w, h, u, lift, colours, picture, pressed) {
+// iconU is the size of one pixel of an icon, when it is larger than those of the key (a tall button).
+export function drawKey(ctx, w, h, u, lift, colours, picture, pressed, iconU = u) {
   ctx.clearRect(0, 0, w, h);
   const top = pressed ? lift : 0;
   if (!pressed) pixelRect(ctx, 0, lift, w, h - lift, u, colours.edge);
   pixelRect(ctx, 0, top, w, h - lift, u, colours.key);
   const middle = top + (h - lift) / 2;
   if (typeof picture === "string") {
-    drawIcon(ctx, picture, w / 2, middle, u, colours.icon);
+    drawIcon(ctx, picture, w / 2, middle, iconU, colours.icon);
     return;
   }
   const { label, value, dot } = picture;

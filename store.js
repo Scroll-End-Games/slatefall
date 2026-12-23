@@ -1,14 +1,16 @@
-// Saving and loading on the phone (design v1.5, section 9). Nothing is imported.
-// Three entries. "slatefall:v1" keeps its form of version 0.1: the best score, the light or dark
+// Saving and loading on the phone (design v1.9, section 9). Nothing is imported.
+// Four entries. "slatefall:v1" keeps its form of version 0.1: the best score, the light or dark
 // choice, the two sound switches (false is Off), whether "How to play" has been closed once, and the
 // game in progress. "slatefall:volume", since version 0.2, holds the levels of the two volumes, and
 // "slatefall:controls" the switch Mouse controls, so that a page of version 0.1 still open, which
 // writes back only the fields it knows, never wipes them, and reads nothing it does not know.
+// "slatefall:vibration", since version 0.3, holds the switch Vibration, apart for the same reason.
 // Every function stays harmless when the storage is missing, full or holds something broken.
 
 export const KEY = "slatefall:v1";
 export const VOLUME = "slatefall:volume";
 export const CONTROLS = "slatefall:controls";
+export const VIBRATION = "slatefall:vibration";
 
 // What load gives when nothing usable is there.
 const fresh = () => ({ best: 0, dark: null, music: true, sounds: true, seen: false, game: null });
@@ -158,6 +160,37 @@ export function loadControls(storage, fallback = { mouse: false }) {
 export function saveControls(storage, controls) {
   try {
     storage.setItem(CONTROLS, JSON.stringify({ v: 1, mouse: controls?.mouse === true }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ---------- The switch Vibration ----------
+// { v: 1, on }: on is true while the switch Vibration is On, as it is at first, false while it is Off.
+// An entry that is not an object with v: 1 and on true or false counts as missing.
+
+// Reads the switch. When the entry is missing or not usable, the switch is taken from `fallback`: On,
+// unless said otherwise. Answers { on }; it never throws.
+export function loadVibration(storage, fallback = { on: true }) {
+  const missing = () => ({ on: fallback?.on !== false });
+  try {
+    const text = storage.getItem(VIBRATION);
+    if (typeof text !== "string") return missing();
+    const saved = JSON.parse(text);
+    if (saved === null || typeof saved !== "object" || Array.isArray(saved) || saved.v !== 1) return missing();
+    if (typeof saved.on !== "boolean") return missing();
+    return { on: saved.on };
+  } catch {
+    return missing();
+  }
+}
+
+// Writes the switch into its own entry; anything but false is written as On. Answers whether it
+// worked; it never throws.
+export function saveVibration(storage, vibration) {
+  try {
+    storage.setItem(VIBRATION, JSON.stringify({ v: 1, on: vibration?.on !== false }));
     return true;
   } catch {
     return false;
